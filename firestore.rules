@@ -1,0 +1,379 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Minimal Top-Level Primitives (keeps rules AST shallow) ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      function isValidUserProfile(data, uid) {
+        return data.keys().hasAll([
+            'uid', 'displayName', 'email', 'birthDate', 'accountMode', 'themeId',
+            'familyId', 'graduatedToAdult', 'linkedAccountName', 'linkedAccountEmail',
+            'linkedAccountBirthDate', 'linkedAccountMode', 'linkedAccountThemeId',
+            'activeSlot', 'gamesWon', 'gamesPlayed', 'roastsGenerated', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'uid', 'displayName', 'email', 'birthDate', 'accountMode', 'themeId',
+            'familyId', 'graduatedToAdult', 'linkedAccountName', 'linkedAccountEmail',
+            'linkedAccountBirthDate', 'linkedAccountMode', 'linkedAccountThemeId',
+            'activeSlot', 'gamesWon', 'gamesPlayed', 'roastsGenerated', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.uid)
+          && data.uid == uid
+          && data.uid == request.auth.uid
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+          && data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && data.accountMode in ['child', 'adult', 'work']
+          && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 40 && data.themeId.matches('^[a-z0-9\\-]+$')
+          && data.familyId is string && data.familyId.size() <= 128
+          && (data.familyId.size() == 0 || isValidId(data.familyId))
+          && data.graduatedToAdult is bool
+          && data.linkedAccountName is string && data.linkedAccountName.size() <= 80
+          && data.linkedAccountEmail is string && data.linkedAccountEmail.size() <= 160
+          && data.linkedAccountBirthDate is string
+          && (data.linkedAccountBirthDate.size() == 0 || (data.linkedAccountBirthDate.size() == 10 && data.linkedAccountBirthDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+          && data.linkedAccountMode in ['child', 'adult', 'work']
+          && data.linkedAccountThemeId is string && data.linkedAccountThemeId.size() >= 1 && data.linkedAccountThemeId.size() <= 40 && data.linkedAccountThemeId.matches('^[a-z0-9\\-]+$')
+          && data.activeSlot is int && (data.activeSlot == 1 || data.activeSlot == 2)
+          && data.gamesWon is int && data.gamesWon >= 0 && data.gamesWon <= 1000000
+          && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000
+          && data.roastsGenerated is int && data.roastsGenerated >= 0 && data.roastsGenerated <= 1000000
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'email', 'birthDate', 'accountMode', 'themeId',
+          'familyId', 'graduatedToAdult', 'linkedAccountName', 'linkedAccountEmail',
+          'linkedAccountBirthDate', 'linkedAccountMode', 'linkedAccountThemeId',
+          'activeSlot', 'gamesWon', 'gamesPlayed', 'roastsGenerated', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      match /roasts/{roastId} {
+        function isValidSavedRoast(data, uid, rid) {
+          return data.keys().hasAll(['id', 'ownerUid', 'target', 'spice', 'text', 'createdAt'])
+            && data.keys().hasOnly(['id', 'ownerUid', 'target', 'spice', 'text', 'createdAt'])
+            && isValidId(data.id) && data.id == rid
+            && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+            && data.target is string && data.target.size() >= 1 && data.target.size() <= 80
+            && data.spice in ['kid-safe', 'playful', 'savage', 'work-banter']
+            && data.text is string && data.text.size() >= 1 && data.text.size() <= 1200
+            && data.createdAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(roastId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(roastId) && isOwner(userId)
+          && isValidSavedRoast(request.resource.data, userId, roastId)
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(roastId) && isOwner(userId);
+      }
+
+      match /games/{gameId} {
+        function isValidGameMatch(data, uid, gid) {
+          return data.keys().hasAll(['id', 'ownerUid', 'gameType', 'level', 'result', 'movesCount', 'createdAt'])
+            && data.keys().hasOnly(['id', 'ownerUid', 'gameType', 'level', 'result', 'movesCount', 'createdAt'])
+            && isValidId(data.id) && data.id == gid
+            && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+            && data.gameType in ['tictactoe', 'chess', 'connect4']
+            && data.level in ['easy', 'medium', 'hard']
+            && data.result in ['win', 'loss', 'draw']
+            && data.movesCount is int && data.movesCount >= 0 && data.movesCount <= 500
+            && data.createdAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(gameId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(gameId) && isOwner(userId)
+          && isValidGameMatch(request.resource.data, userId, gameId)
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(gameId) && isOwner(userId);
+      }
+
+      match /chats/{chatId} {
+        function isValidSavedChat(data, uid, cid) {
+          return data.keys().hasAll(['id', 'ownerUid', 'title', 'mode', 'createdAt', 'updatedAt'])
+            && data.keys().hasOnly(['id', 'ownerUid', 'title', 'mode', 'createdAt', 'updatedAt'])
+            && isValidId(data.id) && data.id == cid
+            && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+            && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+            && data.mode in ['child', 'adult', 'work']
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(chatId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(chatId) && isOwner(userId)
+          && isValidSavedChat(request.resource.data, userId, chatId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(chatId) && isOwner(userId)
+          && isValidSavedChat(request.resource.data, userId, chatId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'mode', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(chatId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          function isValidSavedChatMessage(data, uid, cid, mid) {
+            return data.keys().hasAll(['id', 'chatId', 'ownerUid', 'role', 'text', 'timestamp', 'createdAt'])
+              && data.keys().hasOnly(['id', 'chatId', 'ownerUid', 'role', 'text', 'timestamp', 'createdAt'])
+              && isValidId(data.id) && data.id == mid
+              && isValidId(data.chatId) && data.chatId == cid
+              && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+              && data.role in ['user', 'model']
+              && data.text is string && data.text.size() >= 1 && data.text.size() <= 16000
+              && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 40
+              && data.createdAt is timestamp;
+          }
+
+          allow get: if isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isValidId(userId) && isValidId(chatId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+          allow create: if isVerified() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId)
+            && isValidSavedChatMessage(request.resource.data, userId, chatId, messageId)
+            && request.resource.data.createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId));
+          allow update: if false;
+          allow delete: if isVerified() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /connectedApps/{appId} {
+        function isValidConnectedApp(data, uid, aid) {
+          return data.keys().hasAll([
+              'id', 'ownerUid', 'name', 'url', 'category', 'description',
+              'userHandle', 'contacts', 'statsText', 'bridgeUrl', 'connected', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'id', 'ownerUid', 'name', 'url', 'category', 'description',
+              'userHandle', 'contacts', 'statsText', 'bridgeUrl', 'connected', 'createdAt', 'updatedAt'
+            ])
+            && isValidId(data.id) && data.id == aid
+            && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+            && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+            && data.url is string && data.url.size() >= 8 && data.url.size() <= 300 && data.url.matches('^https?://[^\\s]+$')
+            && data.category in ['chat', 'game', 'typing', 'custom']
+            && data.description is string && data.description.size() <= 240
+            && data.userHandle is string && data.userHandle.size() <= 80
+            && data.contacts is list && data.contacts.size() <= 25
+            && (data.contacts.size() == 0 || (data.contacts[0] is string && data.contacts[0].size() <= 80))
+            && data.statsText is string && data.statsText.size() <= 400
+            && data.bridgeUrl is string && (data.bridgeUrl.size() == 0 || (data.bridgeUrl.size() >= 8 && data.bridgeUrl.size() <= 300 && data.bridgeUrl.matches('^https?://[^\\s]+$')))
+            && data.connected is bool
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(appId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(appId) && isOwner(userId)
+          && isValidConnectedApp(request.resource.data, userId, appId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(appId) && isOwner(userId)
+          && isValidConnectedApp(request.resource.data, userId, appId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'url', 'category', 'description', 'userHandle',
+            'contacts', 'statsText', 'bridgeUrl', 'connected', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(appId) && isOwner(userId);
+      }
+
+      match /appActions/{actionId} {
+        function isValidAppAction(data, uid, actId) {
+          return data.keys().hasAll([
+              'id', 'appId', 'ownerUid', 'appName', 'actionType', 'recipient',
+              'payload', 'status', 'launchUrl', 'summary', 'createdAt'
+            ])
+            && data.keys().hasOnly([
+              'id', 'appId', 'ownerUid', 'appName', 'actionType', 'recipient',
+              'payload', 'status', 'launchUrl', 'summary', 'createdAt'
+            ])
+            && isValidId(data.id) && data.id == actId
+            && isValidId(data.appId)
+            && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
+            && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80
+            && data.actionType in ['send_message', 'check_rank', 'check_stats', 'open_link']
+            && data.recipient is string && data.recipient.size() <= 80
+            && data.payload is string && data.payload.size() <= 1000
+            && data.status in ['sent_live', 'queued_handoff', 'synced_read', 'needs_sync']
+            && data.launchUrl is string && (data.launchUrl.size() == 0 || (data.launchUrl.size() >= 8 && data.launchUrl.size() <= 500 && data.launchUrl.matches('^https?://[^\\s]+$')))
+            && data.summary is string && data.summary.size() <= 400
+            && data.createdAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(actionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(actionId) && isOwner(userId)
+          && isValidAppAction(request.resource.data, userId, actionId)
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(actionId) && isOwner(userId);
+      }
+    }
+
+    match /families/{familyId} {
+      function isValidFamilyGroup(data, fid) {
+        return data.keys().hasAll([
+            'familyId', 'name', 'parentUid', 'parentName', 'inviteCode', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'familyId', 'name', 'parentUid', 'parentName', 'inviteCode', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.familyId)
+          && data.familyId == fid
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+          && isValidId(data.parentUid)
+          && data.parentName is string && data.parentName.size() >= 1 && data.parentName.size() <= 80
+          && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16 && data.inviteCode.matches('^[A-Z0-9]+$')
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(familyId)
+        && resource.data.parentUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.parentUid == request.auth.uid;
+      allow create: if isVerified() && isValidId(familyId)
+        && isValidFamilyGroup(request.resource.data, familyId)
+        && request.resource.data.parentUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(familyId)
+        && isValidFamilyGroup(request.resource.data, familyId)
+        && resource.data.parentUid == request.auth.uid
+        && request.resource.data.parentUid == resource.data.parentUid
+        && request.resource.data.familyId == resource.data.familyId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'inviteCode', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(familyId) && resource.data.parentUid == request.auth.uid;
+
+      match /members/{memberId} {
+        function isValidFamilyMember(data, fid, mid) {
+          return data.keys().hasAll([
+              'memberId', 'familyId', 'parentUid', 'childUid', 'displayName', 'birthDate',
+              'mode', 'themeId', 'forceChildMode', 'roastsAllowed', 'dailyLimitMinutes',
+              'minutesUsedToday', 'allowTicTacToe', 'allowChess', 'allowConnectFour',
+              'workModeBlocked', 'graduatedAt18', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'memberId', 'familyId', 'parentUid', 'childUid', 'displayName', 'birthDate',
+              'mode', 'themeId', 'forceChildMode', 'roastsAllowed', 'dailyLimitMinutes',
+              'minutesUsedToday', 'allowTicTacToe', 'allowChess', 'allowConnectFour',
+              'workModeBlocked', 'graduatedAt18', 'createdAt', 'updatedAt'
+            ])
+            && isValidId(data.memberId) && data.memberId == mid
+            && isValidId(data.familyId) && data.familyId == fid
+            && isValidId(data.parentUid)
+            && data.childUid is string && data.childUid.size() <= 128 && (data.childUid.size() == 0 || isValidId(data.childUid))
+            && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+            && data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && data.mode in ['child', 'adult']
+            && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 40 && data.themeId.matches('^[a-z0-9\\-]+$')
+            && data.forceChildMode is bool
+            && data.roastsAllowed in ['off', 'kid-safe']
+            && data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 15 && data.dailyLimitMinutes <= 480
+            && data.minutesUsedToday is int && data.minutesUsedToday >= 0 && data.minutesUsedToday <= 1440
+            && data.allowTicTacToe is bool
+            && data.allowChess is bool
+            && data.allowConnectFour is bool
+            && data.workModeBlocked is bool
+            && data.graduatedAt18 is bool
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(memberId)
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && (
+            get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid
+            || resource.data.childUid == request.auth.uid
+          );
+        allow list: if isSignedIn() && isValidId(familyId)
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && (
+            get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid
+            || resource.data.childUid == request.auth.uid
+          );
+        allow create: if isVerified() && isValidId(familyId) && isValidId(memberId)
+          && isValidFamilyMember(request.resource.data, familyId, memberId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid
+          && request.resource.data.parentUid == get(/databases/$(database)/documents/families/$(familyId)).data.parentUid;
+        allow update: if isVerified() && isValidId(familyId) && isValidId(memberId)
+          && isValidFamilyMember(request.resource.data, familyId, memberId)
+          && request.resource.data.memberId == resource.data.memberId
+          && request.resource.data.familyId == resource.data.familyId
+          && request.resource.data.parentUid == resource.data.parentUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && (
+            (
+              get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'childUid', 'displayName', 'birthDate', 'mode', 'themeId',
+                'forceChildMode', 'roastsAllowed', 'dailyLimitMinutes',
+                'minutesUsedToday', 'allowTicTacToe', 'allowChess',
+                'allowConnectFour', 'workModeBlocked', 'graduatedAt18', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              resource.data.childUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['themeId', 'minutesUsedToday', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(memberId)
+          && exists(/databases/$(database)/documents/families/$(familyId))
+          && get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid;
+      }
+    }
+  }
+}

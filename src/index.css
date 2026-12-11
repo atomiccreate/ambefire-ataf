@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes vexel-bounce-gentle {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  40% {
+    transform: translateY(-3px) scale(1.03);
+  }
+}
+
+@keyframes vexel-tilt-curious {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-5deg);
+  }
+}
+
+@keyframes vexel-nod-happy {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  35% {
+    transform: translateY(-2px) rotate(2deg);
+  }
+  70% {
+    transform: translateY(1px) rotate(-1deg);
+  }
+}
+
+@keyframes vexel-think-breath {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.96);
+    opacity: 0.85;
+  }
+}
+
+.vexel-expr-excited,
+.vexel-expr-proud {
+  animation: vexel-bounce-gentle 0.9s cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
+.vexel-expr-curious {
+  animation: vexel-tilt-curious 1.2s cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
+.vexel-expr-happy,
+.vexel-expr-playful,
+.vexel-expr-empathetic {
+  animation: vexel-nod-happy 0.85s cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
+.vexel-expr-thinking {
+  animation: vexel-think-breath 1.4s ease-in-out infinite;
+}
+
+.vexel-reduce-motion *,
+.vexel-reduce-motion *::before,
+.vexel-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

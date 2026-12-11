@@ -1,0 +1,751 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
+  sendEmailVerification,
+  User,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  limit,
+  getDocs,
+  onSnapshot,
+  serverTimestamp,
+  increment,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import {
+  AccountMode,
+  AtafActionRecord,
+  ChatMessage,
+  ChatSession,
+  ConnectedAtafApp,
+  FamilyGroup,
+  FamilyMember,
+  GameMatch,
+  SavedRoast,
+  UserProfile,
+} from './types';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+      return false;
+    }
+    // permission-denied means Firestore is online and reachable
+    return true;
+  }
+}
+
+export async function signInWithGooglePopup(): Promise<User> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function registerWithEmail(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<User> {
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  await updateProfile(cred.user, { displayName: displayName.slice(0, 80) });
+  try {
+    await sendEmailVerification(cred.user);
+  } catch {
+    // Non-fatal if verification email dispatch fails
+  }
+  return cred.user;
+}
+
+export async function loginWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  return cred.user;
+}
+
+export async function signOutAccount(): Promise<void> {
+  await signOut(auth);
+}
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+export function sanitizeUserProfilePayload(profile: UserProfile): UserProfile {
+  return {
+    uid: sanitizeId(profile.uid),
+    displayName: (profile.displayName || 'Player').trim().slice(0, 80),
+    email: (profile.email || 'user@vexel.local').trim().slice(0, 160),
+    birthDate: /^\d{4}-\d{2}-\d{2}$/.test(profile.birthDate) ? profile.birthDate : '2000-01-01',
+    accountMode: profile.accountMode,
+    themeId: profile.themeId.replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'obsidian-volt',
+    familyId: profile.familyId ? sanitizeId(profile.familyId) : '',
+    graduatedToAdult: Boolean(profile.graduatedToAdult),
+    linkedAccountName: (profile.linkedAccountName || '').trim().slice(0, 80),
+    linkedAccountEmail: (profile.linkedAccountEmail || '').trim().slice(0, 160),
+    linkedAccountBirthDate:
+      profile.linkedAccountBirthDate && /^\d{4}-\d{2}-\d{2}$/.test(profile.linkedAccountBirthDate)
+        ? profile.linkedAccountBirthDate
+        : '',
+    linkedAccountMode: profile.linkedAccountMode || 'child',
+    linkedAccountThemeId:
+      (profile.linkedAccountThemeId || 'ai-bunny').replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'ai-bunny',
+    activeSlot: profile.activeSlot === 2 ? 2 : 1,
+    gamesWon: Math.max(0, Math.min(1000000, Math.floor(profile.gamesWon || 0))),
+    gamesPlayed: Math.max(0, Math.min(1000000, Math.floor(profile.gamesPlayed || 0))),
+    roastsGenerated: Math.max(0, Math.min(1000000, Math.floor(profile.roastsGenerated || 0))),
+  };
+}
+
+export async function loadUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserProfile) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function createUserProfile(profile: UserProfile): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const clean = sanitizeUserProfilePayload(profile);
+  const path = `users/${clean.uid}`;
+  try {
+    await setDoc(doc(db, 'users', clean.uid), {
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveUserProfileUpdates(
+  uid: string,
+  updates: Partial<UserProfile>
+): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const path = `users/${uid}`;
+  const cleanUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.displayName !== undefined) cleanUpdates.displayName = updates.displayName.trim().slice(0, 80);
+  if (updates.email !== undefined) cleanUpdates.email = updates.email.trim().slice(0, 160);
+  if (updates.birthDate !== undefined) cleanUpdates.birthDate = updates.birthDate;
+  if (updates.accountMode !== undefined) cleanUpdates.accountMode = updates.accountMode;
+  if (updates.themeId !== undefined) cleanUpdates.themeId = updates.themeId;
+  if (updates.familyId !== undefined) cleanUpdates.familyId = updates.familyId;
+  if (updates.graduatedToAdult !== undefined) cleanUpdates.graduatedToAdult = updates.graduatedToAdult;
+  if (updates.linkedAccountName !== undefined)
+    cleanUpdates.linkedAccountName = updates.linkedAccountName.trim().slice(0, 80);
+  if (updates.linkedAccountEmail !== undefined)
+    cleanUpdates.linkedAccountEmail = updates.linkedAccountEmail.trim().slice(0, 160);
+  if (updates.linkedAccountBirthDate !== undefined)
+    cleanUpdates.linkedAccountBirthDate = updates.linkedAccountBirthDate;
+  if (updates.linkedAccountMode !== undefined) cleanUpdates.linkedAccountMode = updates.linkedAccountMode;
+  if (updates.linkedAccountThemeId !== undefined)
+    cleanUpdates.linkedAccountThemeId = updates.linkedAccountThemeId;
+  if (updates.activeSlot !== undefined) cleanUpdates.activeSlot = updates.activeSlot;
+  if (updates.gamesWon !== undefined) cleanUpdates.gamesWon = updates.gamesWon;
+  if (updates.gamesPlayed !== undefined) cleanUpdates.gamesPlayed = updates.gamesPlayed;
+  if (updates.roastsGenerated !== undefined) cleanUpdates.roastsGenerated = updates.roastsGenerated;
+
+  try {
+    await updateDoc(doc(db, 'users', uid), cleanUpdates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function incrementUserStat(
+  uid: string,
+  field: 'gamesWon' | 'gamesPlayed' | 'roastsGenerated'
+): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      [field]: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveRoastToFirestore(
+  uid: string,
+  roast: Omit<SavedRoast, 'id' | 'ownerUid' | 'createdAt'>
+): Promise<SavedRoast> {
+  const roastId = `roast_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const payload: SavedRoast = {
+    id: roastId,
+    ownerUid: uid,
+    target: roast.target.trim().slice(0, 80) || 'Friend',
+    spice: roast.spice,
+    text: roast.text.trim().slice(0, 1200),
+  };
+  if (!auth.currentUser?.emailVerified) return payload;
+  const path = `users/${uid}/roasts/${roastId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'roasts', roastId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadSavedRoasts(uid: string): Promise<SavedRoast[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = `users/${uid}/roasts`;
+  try {
+    const q = query(collection(db, 'users', uid, 'roasts'), where('ownerUid', '==', uid), limit(25));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as SavedRoast);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteSavedRoast(uid: string, roastId: string): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const path = `users/${uid}/roasts/${roastId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'roasts', roastId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordGameMatch(
+  uid: string,
+  match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>
+): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const gameId = `game_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `users/${uid}/games/${gameId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'games', gameId), {
+      id: gameId,
+      ownerUid: uid,
+      gameType: match.gameType,
+      level: match.level,
+      result: match.result,
+      movesCount: Math.max(0, Math.min(500, Math.floor(match.movesCount))),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadGameMatches(uid: string): Promise<GameMatch[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = `users/${uid}/games`;
+  try {
+    const q = query(collection(db, 'users', uid, 'games'), where('ownerUid', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as GameMatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function loadParentFamilies(parentUid: string): Promise<FamilyGroup[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = 'families';
+  try {
+    const q = query(collection(db, 'families'), where('parentUid', '==', parentUid), limit(5));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as FamilyGroup);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createFamilyGroup(
+  parentUid: string,
+  parentName: string,
+  familyName: string
+): Promise<FamilyGroup> {
+  const familyId = `fam_${sanitizeId(parentUid).slice(0, 12)}_${Date.now().toString(36)}`;
+  const inviteCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+  const group: FamilyGroup = {
+    familyId,
+    name: familyName.trim().slice(0, 80) || 'ATAF Family',
+    parentUid,
+    parentName: parentName.trim().slice(0, 80) || 'Parent',
+    inviteCode,
+  };
+  const path = `families/${familyId}`;
+  try {
+    await setDoc(doc(db, 'families', familyId), {
+      ...group,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return group;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeFamilyMembers(
+  familyId: string,
+  onChange: (members: FamilyMember[]) => void,
+  onError: (err: unknown) => void
+): () => void {
+  const path = `families/${familyId}/members`;
+  const q = query(collection(db, 'families', familyId, 'members'), limit(20));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onChange(snapshot.docs.map((d) => d.data() as FamilyMember));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function addMemberToFamily(
+  familyId: string,
+  parentUid: string,
+  input: {
+    displayName: string;
+    birthDate: string;
+    themeId: string;
+    memberType?: 'child' | 'adult';
+    childUid?: string;
+    dailyLimitMinutes?: number;
+  }
+): Promise<FamilyMember> {
+  const isAdultMember = input.memberType === 'adult';
+  const memberId = `${isAdultMember ? 'adult' : 'kid'}_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 6)}`;
+  const member: FamilyMember = {
+    memberId,
+    familyId,
+    parentUid,
+    childUid: input.childUid ? sanitizeId(input.childUid) : '',
+    displayName: input.displayName.trim().slice(0, 80),
+    birthDate: input.birthDate,
+    mode: isAdultMember ? 'adult' : 'child',
+    themeId: input.themeId,
+    forceChildMode: !isAdultMember,
+    roastsAllowed: 'kid-safe',
+    dailyLimitMinutes: input.dailyLimitMinutes ?? (isAdultMember ? 480 : 90),
+    minutesUsedToday: 0,
+    allowTicTacToe: true,
+    allowChess: true,
+    allowConnectFour: true,
+    workModeBlocked: !isAdultMember,
+    graduatedAt18: isAdultMember,
+  };
+  const path = `families/${familyId}/members/${memberId}`;
+  try {
+    await setDoc(doc(db, 'families', familyId, 'members', memberId), {
+      ...member,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return member;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export const addChildToFamily = addMemberToFamily;
+
+export async function updateFamilyMemberControls(
+  familyId: string,
+  memberId: string,
+  updates: Partial<FamilyMember>
+): Promise<void> {
+  const path = `families/${familyId}/members/${memberId}`;
+  try {
+    await updateDoc(doc(db, 'families', familyId, 'members', memberId), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeFamilyMember(familyId: string, memberId: string): Promise<void> {
+  const path = `families/${familyId}/members/${memberId}`;
+  try {
+    await deleteDoc(doc(db, 'families', familyId, 'members', memberId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveChatTurnToFirestore(
+  uid: string,
+  chatId: string,
+  title: string,
+  mode: AccountMode,
+  isNewChat: boolean,
+  newMessages: ChatMessage[]
+): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const safeChatId = sanitizeId(chatId);
+  const safeTitle = title.trim().slice(0, 120) || 'Saved Chat';
+  const chatPath = `users/${uid}/chats/${safeChatId}`;
+
+  try {
+    if (isNewChat) {
+      await setDoc(doc(db, 'users', uid, 'chats', safeChatId), {
+        id: safeChatId,
+        ownerUid: uid,
+        title: safeTitle,
+        mode,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid, 'chats', safeChatId), {
+        title: safeTitle,
+        mode,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNewChat ? OperationType.CREATE : OperationType.UPDATE, chatPath);
+  }
+
+  for (const msg of newMessages) {
+    const safeMsgId = sanitizeId(msg.id);
+    const msgPath = `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`;
+    try {
+      await setDoc(doc(db, 'users', uid, 'chats', safeChatId, 'messages', safeMsgId), {
+        id: safeMsgId,
+        chatId: safeChatId,
+        ownerUid: uid,
+        role: msg.role,
+        text: (msg.text || ' ').slice(0, 16000),
+        timestamp: (msg.timestamp || '00:00').slice(0, 40),
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, msgPath);
+    }
+  }
+}
+
+export async function loadSavedChats(uid: string): Promise<ChatSession[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const chatsPath = `users/${uid}/chats`;
+  try {
+    const q = query(collection(db, 'users', uid, 'chats'), where('ownerUid', '==', uid), limit(15));
+    const snap = await getDocs(q);
+    const sessions: ChatSession[] = [];
+
+    for (const chatDoc of snap.docs) {
+      const data = chatDoc.data() as {
+        id?: string;
+        title?: string;
+        mode?: AccountMode;
+        updatedAt?: { toMillis?: () => number };
+      };
+      const chatId = data.id || chatDoc.id;
+      const msgsPath = `users/${uid}/chats/${chatId}/messages`;
+      let messages: ChatMessage[] = [];
+      try {
+        const msgQ = query(
+          collection(db, 'users', uid, 'chats', chatId, 'messages'),
+          where('ownerUid', '==', uid),
+          limit(60)
+        );
+        const msgSnap = await getDocs(msgQ);
+        messages = msgSnap.docs
+          .map((m) => {
+            const md = m.data() as {
+              id?: string;
+              role?: 'user' | 'model';
+              text?: string;
+              timestamp?: string;
+              createdAt?: { toMillis?: () => number };
+            };
+            return {
+              id: md.id || m.id,
+              role: (md.role === 'model' ? 'model' : 'user') as 'user' | 'model',
+              text: md.text || '',
+              timestamp: md.timestamp || '',
+              sortMs: md.createdAt?.toMillis?.() ?? 0,
+            };
+          })
+          .sort((a, b) => a.sortMs - b.sortMs || a.id.localeCompare(b.id))
+          .map(({ id, role, text, timestamp }) => ({ id, role, text, timestamp }));
+      } catch (msgErr) {
+        handleFirestoreError(msgErr, OperationType.LIST, msgsPath);
+      }
+
+      sessions.push({
+        id: chatId,
+        title: data.title || 'Saved Chat',
+        mode: data.mode || 'adult',
+        updatedAt: data.updatedAt?.toMillis?.() ?? Date.now(),
+        messages,
+      });
+    }
+
+    return sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, chatsPath);
+  }
+}
+
+export async function deleteSavedChatFromFirestore(uid: string, chatId: string): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const safeChatId = sanitizeId(chatId);
+  const path = `users/${uid}/chats/${safeChatId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'chats', safeChatId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function sanitizeHttpUrl(raw: string, maxLen: number): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString().slice(0, maxLen);
+  } catch {
+    return '';
+  }
+}
+
+export async function loadConnectedApps(uid: string): Promise<ConnectedAtafApp[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = `users/${uid}/connectedApps`;
+  try {
+    const q = query(collection(db, 'users', uid, 'connectedApps'), where('ownerUid', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as ConnectedAtafApp;
+      return {
+        ...data,
+        id: data.id || d.id,
+        contacts: Array.isArray(data.contacts) ? data.contacts.slice(0, 25) : [],
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveConnectedAppToFirestore(
+  uid: string,
+  app: ConnectedAtafApp,
+  isExisting = false
+): Promise<ConnectedAtafApp> {
+  if (!auth.currentUser?.emailVerified) return app;
+  const safeId = sanitizeId(app.id);
+  const safeUrl = sanitizeHttpUrl(app.url, 300);
+  if (!safeUrl) {
+    throw new Error('Website URL must start with http:// or https://');
+  }
+  const safeBridgeUrl = app.bridgeUrl.trim() ? sanitizeHttpUrl(app.bridgeUrl, 300) : '';
+  const cleanContacts = (app.contacts || [])
+    .map((c) => c.trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 25);
+
+  const payload = {
+    id: safeId,
+    ownerUid: uid,
+    name: (app.name || 'ATAF App').trim().slice(0, 80),
+    url: safeUrl,
+    category: app.category,
+    description: (app.description || '').trim().slice(0, 240),
+    userHandle: (app.userHandle || '').trim().slice(0, 80),
+    contacts: cleanContacts,
+    statsText: (app.statsText || '').trim().slice(0, 400),
+    bridgeUrl: safeBridgeUrl,
+    connected: Boolean(app.connected),
+  };
+
+  const path = `users/${uid}/connectedApps/${safeId}`;
+  try {
+    const ref = doc(db, 'users', uid, 'connectedApps', safeId);
+    if (isExisting) {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          name: payload.name,
+          url: payload.url,
+          category: payload.category,
+          description: payload.description,
+          userHandle: payload.userHandle,
+          contacts: payload.contacts,
+          statsText: payload.statsText,
+          bridgeUrl: payload.bridgeUrl,
+          connected: payload.connected,
+          updatedAt: serverTimestamp(),
+        });
+        return { ...payload, isBuiltIn: app.isBuiltIn };
+      }
+    }
+    await setDoc(ref, {
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { ...payload, isBuiltIn: app.isBuiltIn };
+  } catch (error) {
+    handleFirestoreError(error, isExisting ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteConnectedAppFromFirestore(uid: string, appId: string): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const safeId = sanitizeId(appId);
+  const path = `users/${uid}/connectedApps/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'connectedApps', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadAppActions(uid: string): Promise<AtafActionRecord[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = `users/${uid}/appActions`;
+  try {
+    const q = query(collection(db, 'users', uid, 'appActions'), where('ownerUid', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as AtafActionRecord & { createdAt?: { toMillis?: () => number } };
+        return {
+          id: data.id || d.id,
+          appId: data.appId,
+          appName: data.appName,
+          actionType: data.actionType,
+          recipient: data.recipient || '',
+          payload: data.payload || '',
+          status: data.status,
+          launchUrl: data.launchUrl || '',
+          summary: data.summary || '',
+          createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveAppActionToFirestore(uid: string, action: AtafActionRecord): Promise<void> {
+  if (!auth.currentUser?.emailVerified) return;
+  const safeId = sanitizeId(action.id);
+  const safeAppId = sanitizeId(action.appId);
+  const path = `users/${uid}/appActions/${safeId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'appActions', safeId), {
+      id: safeId,
+      appId: safeAppId,
+      ownerUid: uid,
+      appName: (action.appName || 'ATAF App').trim().slice(0, 80),
+      actionType: action.actionType,
+      recipient: (action.recipient || '').trim().slice(0, 80),
+      payload: (action.payload || '').trim().slice(0, 1000),
+      status: action.status,
+      launchUrl: action.launchUrl ? sanitizeHttpUrl(action.launchUrl, 500) : '',
+      summary: (action.summary || '').trim().slice(0, 400),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}

@@ -1,0 +1,222 @@
+export type AccountMode = 'child' | 'adult' | 'work';
+
+export type AppLanguage =
+  | 'en'
+  | 'es'
+  | 'fr'
+  | 'de'
+  | 'pt'
+  | 'it'
+  | 'hi'
+  | 'ja'
+  | 'ko'
+  | 'zh'
+  | 'ar';
+
+export type RoastSpice = 'kid-safe' | 'playful' | 'savage' | 'work-banter';
+
+export type GameType = 'tictactoe' | 'chess' | 'connect4';
+
+export type GameLevel = 'easy' | 'medium' | 'hard';
+
+export type GameResult = 'win' | 'loss' | 'draw';
+
+export type AppSection = 'chat' | 'code' | 'roasts' | 'games' | 'work' | 'connect' | 'family' | 'themes';
+
+export interface ThemeDefinition {
+  id: string;
+  name: string;
+  category: 'child' | 'adult' | 'work';
+  tagline: string;
+  isDark: boolean;
+  mascotImage?: string;
+  svgKind?: 'spooder' | 'dinobyte' | 'astropup' | 'obsidian' | 'crimson' | 'cobalt' | 'executive';
+  bgPage: string;
+  bgSurface: string;
+  bgSubtle: string;
+  border: string;
+  textPrimary: string;
+  textSecondary: string;
+  accentBg: string;
+  accentHover: string;
+  accentText: string;
+  accentRing: string;
+  swatchPrimary: string;
+  swatchSecondary: string;
+}
+
+export interface AccountSlot {
+  slot: 1 | 2;
+  displayName: string;
+  email: string;
+  birthDate: string;
+  mode: AccountMode;
+  themeId: string;
+  graduatedToAdult: boolean;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  birthDate: string;
+  accountMode: AccountMode;
+  themeId: string;
+  familyId: string;
+  graduatedToAdult: boolean;
+  linkedAccountName: string;
+  linkedAccountEmail: string;
+  linkedAccountBirthDate: string;
+  linkedAccountMode: AccountMode;
+  linkedAccountThemeId: string;
+  activeSlot: 1 | 2;
+  gamesWon: number;
+  gamesPlayed: number;
+  roastsGenerated: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyGroup {
+  familyId: string;
+  name: string;
+  parentUid: string;
+  parentName: string;
+  inviteCode: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyMember {
+  memberId: string;
+  familyId: string;
+  parentUid: string;
+  childUid: string;
+  displayName: string;
+  birthDate: string;
+  mode: 'child' | 'adult';
+  themeId: string;
+  forceChildMode: boolean;
+  roastsAllowed: 'off' | 'kid-safe';
+  dailyLimitMinutes: number;
+  minutesUsedToday: number;
+  allowTicTacToe: boolean;
+  allowChess: boolean;
+  allowConnectFour: boolean;
+  workModeBlocked: boolean;
+  graduatedAt18: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SavedRoast {
+  id: string;
+  ownerUid: string;
+  target: string;
+  spice: RoastSpice;
+  text: string;
+  createdAt?: unknown;
+}
+
+export interface GameMatch {
+  id: string;
+  ownerUid: string;
+  gameType: GameType;
+  level: GameLevel;
+  result: GameResult;
+  movesCount: number;
+  createdAt?: unknown;
+}
+
+export interface ChatSource {
+  title: string;
+  uri: string;
+}
+
+export type AiMood =
+  | 'neutral'
+  | 'happy'
+  | 'excited'
+  | 'curious'
+  | 'playful'
+  | 'empathetic'
+  | 'proud'
+  | 'thinking';
+
+export type AtafActionType = 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
+
+export type AtafActionStatus = 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync';
+
+export interface AtafActionRecord {
+  id: string;
+  appId: string;
+  appName: string;
+  actionType: AtafActionType;
+  recipient: string;
+  payload: string;
+  status: AtafActionStatus;
+  launchUrl: string;
+  summary: string;
+  createdAtMs: number;
+}
+
+export interface ConnectedAtafApp {
+  id: string;
+  ownerUid: string;
+  name: string;
+  url: string;
+  category: 'chat' | 'game' | 'typing' | 'custom';
+  description: string;
+  userHandle: string;
+  contacts: string[];
+  statsText: string;
+  bridgeUrl: string;
+  connected: boolean;
+  isBuiltIn?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  timestamp: string;
+  sources?: ChatSource[];
+  mood?: AiMood;
+  atafActions?: AtafActionRecord[];
+}
+
+export type ThinkMode = 'fast' | 'deep';
+
+export type AiActStyle =
+  | 'balanced'
+  | 'concise'
+  | 'expressive'
+  | 'teacher'
+  | 'creative'
+  | 'analyst';
+
+export type ExpressionLevel = 'auto' | 'expressive' | 'minimal';
+
+export interface AiBehaviorConfig {
+  style: AiActStyle;
+  customInstruction: string;
+}
+
+export interface AppSettings {
+  defaultThinkMode: ThinkMode;
+  behavior: AiBehaviorConfig;
+  expressionLevel: ExpressionLevel;
+  defaultWebSearch: boolean;
+  showChatClock: boolean;
+  gameSounds: boolean;
+  completionDing: boolean;
+  reduceMotion: boolean;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  mode: AccountMode;
+  updatedAt: number;
+  messages: ChatMessage[];
+}

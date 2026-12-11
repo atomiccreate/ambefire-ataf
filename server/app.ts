@@ -1,0 +1,2998 @@
+import dotenv from 'dotenv';
+import fs from 'fs';
+import express from 'express';
+import type { Request, Response } from 'express';
+import path from 'path';
+import dns from 'dns/promises';
+import net from 'net';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import type { FunctionDeclaration } from '@google/genai';
+import { evaluate as mathEvaluate, format as mathFormat } from 'mathjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PLACEHOLDER_KEYS = new Set(['MY_GOOGLE_API_KEY', 'MY_GEMINI_API_KEY']);
+
+function cleanKey(raw: string | undefined): string {
+  const trimmed = (raw || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+  if (!trimmed || PLACEHOLDER_KEYS.has(trimmed)) return '';
+  return trimmed;
+}
+
+function resolveCandidateApiKeys(): string[] {
+  const keys: string[] = [];
+  const pushUnique = (val: string) => {
+    if (val && !keys.includes(val)) keys.push(val);
+  };
+
+  const envGemini = cleanKey(process.env.GEMINI_API_KEY);
+  const envGoogle = cleanKey(process.env.GOOGLE_API_KEY);
+  const fileKeys: string[] = [];
+
+  try {
+    const candidateEnvPaths = [
+      path.resolve(process.cwd(), '.env'),
+      path.resolve(__dirname, '..', '.env'),
+    ];
+    for (const envPath of candidateEnvPaths) {
+      if (fs.existsSync(envPath)) {
+        const parsed = dotenv.parse(fs.readFileSync(envPath));
+        const fg = cleanKey(parsed.GEMINI_API_KEY);
+        const fgo = cleanKey(parsed.GOOGLE_API_KEY);
+        if (fg) fileKeys.push(fg);
+        if (fgo) fileKeys.push(fgo);
+      }
+    }
+  } catch {
+    // ignore .env read errors (e.g. serverless environments where process.env injects secrets)
+  }
+
+  // If process.env holds an AI Studio proxy placeholder while .env holds an explicit key,
+  // try the explicit key first to avoid a wasted 401 cold-start roundtrip.
+  if (envGemini && !envGemini.startsWith('__AISTUDIO_')) {
+    pushUnique(envGemini);
+  }
+  if (envGoogle && !envGoogle.startsWith('__AISTUDIO_')) {
+    pushUnique(envGoogle);
+  }
+  for (const fk of fileKeys) {
+    pushUnique(fk);
+  }
+  pushUnique(envGemini);
+  pushUnique(envGoogle);
+
+  return keys;
+}
+
+function resolveApiKey(): string {
+  const keys = resolveCandidateApiKeys();
+  if (keys.length === 0) {
+    throw new Error(
+      'No GEMINI_API_KEY is configured. Please add one in Settings > Secrets or Vercel Environment Variables.'
+    );
+  }
+  return keys[0];
+}
+
+function createClientForKey(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getGeminiClient(): GoogleGenAI {
+  return createClientForKey(resolveApiKey());
+}
+
+let googleSearchQuotaCache: { keySig: string; blockedUntil: number } = {
+  keySig: '',
+  blockedUntil: 0,
+};
+
+type ThinkMode = 'fast' | 'deep';
+
+const MODEL_CHAIN = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash',
+] as const;
+
+const DEEP_MODEL_CHAIN = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
+const modelQuotaCache = new Map<string, number>();
+const rejectedKeyCache = new Map<string, number>();
+
+function getOrderedCandidateClients(
+  fallbackAi: GoogleGenAI,
+  fallbackSig: string
+): Array<{ client: GoogleGenAI; sig: string }> {
+  const candidateKeys = resolveCandidateApiKeys();
+  if (candidateKeys.length === 0) {
+    return [{ client: fallbackAi, sig: fallbackSig }];
+  }
+
+  const now = Date.now();
+  const ordered = [...candidateKeys].sort((a, b) => {
+    const aBad = (rejectedKeyCache.get(a.slice(-8)) || 0) > now ? 1 : 0;
+    const bBad = (rejectedKeyCache.get(b.slice(-8)) || 0) > now ? 1 : 0;
+    return aBad - bBad;
+  });
+
+  return ordered.map((k) => {
+    const sig = k.slice(-8);
+    return {
+      client: sig === fallbackSig ? fallbackAi : createClientForKey(k),
+      sig,
+    };
+  });
+}
+
+function normalizeThinkMode(raw: unknown): ThinkMode {
+  return raw === 'deep' || raw === 'long' ? 'deep' : 'fast';
+}
+
+function applyThinkingConfig(
+  model: string,
+  modelConfig: Record<string, unknown>,
+  thinkMode: ThinkMode = 'fast'
+) {
+  if (thinkMode === 'deep') {
+    if (model === 'gemini-4-hydrogen') {
+      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+    } else if (model === 'gemini-3.5-flash') {
+      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+    } else if (model === 'gemini-3.5-flash-lite') {
+      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+    }
+    return;
+  }
+
+  if (model === 'gemini-3.5-flash-lite') {
+    modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+  } else if (model === 'gemini-4-hydrogen' || model === 'gemini-3.5-flash') {
+    modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  }
+}
+
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+}
+
+function isTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('500');
+}
+
+function isModelUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('no longer available');
+}
+
+function isAuthKeyError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('API key not valid') ||
+    raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+    raw.includes('PERMISSION_DENIED') ||
+    raw.includes('UNAUTHENTICATED')
+  );
+}
+
+function formatCleanApiError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return 'AI rate limit temporarily reached. Please wait a moment or check your billing/quota in Settings > Secrets.';
+  }
+  if (raw.includes('No GEMINI_API_KEY is configured')) {
+    return raw;
+  }
+  if (isAuthKeyError(err)) {
+    return 'Gemini rejected the configured API key (401/403). Make sure GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables) is an active Gemini key with the Generative Language API enabled.';
+  }
+  return raw.length > 220 ? fallback : raw;
+}
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  keySig: string,
+  params: {
+    contents: unknown;
+    config?: Record<string, unknown>;
+    useGoogleSearch?: boolean;
+    thinkMode?: ThinkMode;
+  }
+) {
+  const clients = getOrderedCandidateClients(ai, keySig);
+
+  let lastAuthError: unknown;
+
+  for (const { client, sig } of clients) {
+    const now = Date.now();
+    let lastError: unknown;
+    const thinkMode: ThinkMode = params.thinkMode === 'deep' ? 'deep' : 'fast';
+    const chain = thinkMode === 'deep' ? DEEP_MODEL_CHAIN : MODEL_CHAIN;
+    let hitAuthFailure = false;
+
+    for (const model of chain) {
+      const cacheKey = `${sig}:${model}`;
+      const blockedUntil = modelQuotaCache.get(cacheKey) || 0;
+      if (now < blockedUntil && !params.useGoogleSearch) {
+        continue;
+      }
+
+      const modelConfig: Record<string, unknown> = { ...(params.config || {}) };
+      applyThinkingConfig(model, modelConfig, thinkMode);
+      if (params.useGoogleSearch) {
+        modelConfig.tools = [{ googleSearch: {} }];
+      }
+
+      const invoke = () =>
+        client.models.generateContent({
+          model,
+          contents: params.contents as never,
+          config: modelConfig as never,
+        });
+
+      try {
+        try {
+          return await invoke();
+        } catch (firstErr) {
+          if (isTransientError(firstErr)) {
+            await new Promise((r) => setTimeout(r, 350));
+            return await invoke();
+          }
+          throw firstErr;
+        }
+      } catch (err) {
+        lastError = err;
+        if (isAuthKeyError(err)) {
+          rejectedKeyCache.set(sig, Date.now() + 5 * 60 * 1000);
+          lastAuthError = err;
+          hitAuthFailure = true;
+          break;
+        }
+        if (isQuotaError(err) || isModelUnavailableError(err)) {
+          modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
+        }
+        if (params.useGoogleSearch && isQuotaError(err)) {
+          throw err;
+        }
+        if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!hitAuthFailure) {
+      throw lastError || new Error('All AI models are temporarily unavailable.');
+    }
+  }
+
+  throw lastAuthError || new Error('All AI models are temporarily unavailable.');
+}
+
+async function generateStreamWithModelFallback(
+  ai: GoogleGenAI,
+  keySig: string,
+  params: {
+    contents: unknown;
+    config?: Record<string, unknown>;
+    useGoogleSearch?: boolean;
+    thinkMode?: ThinkMode;
+  }
+) {
+  const clients = getOrderedCandidateClients(ai, keySig);
+
+  let lastAuthError: unknown;
+
+  for (const { client, sig } of clients) {
+    const now = Date.now();
+    let lastError: unknown;
+    const thinkMode: ThinkMode = params.thinkMode === 'deep' ? 'deep' : 'fast';
+    const chain = thinkMode === 'deep' ? DEEP_MODEL_CHAIN : MODEL_CHAIN;
+    let hitAuthFailure = false;
+
+    for (const model of chain) {
+      const cacheKey = `${sig}:${model}`;
+      const blockedUntil = modelQuotaCache.get(cacheKey) || 0;
+      if (now < blockedUntil && !params.useGoogleSearch) {
+        continue;
+      }
+
+      const modelConfig: Record<string, unknown> = { ...(params.config || {}) };
+      applyThinkingConfig(model, modelConfig, thinkMode);
+      if (params.useGoogleSearch) {
+        modelConfig.tools = [{ googleSearch: {} }];
+      }
+
+      try {
+        return await client.models.generateContentStream({
+          model,
+          contents: params.contents as never,
+          config: modelConfig as never,
+        });
+      } catch (err) {
+        lastError = err;
+        if (isAuthKeyError(err)) {
+          rejectedKeyCache.set(sig, Date.now() + 5 * 60 * 1000);
+          lastAuthError = err;
+          hitAuthFailure = true;
+          break;
+        }
+        if (isQuotaError(err) || isModelUnavailableError(err)) {
+          modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
+        }
+        if (params.useGoogleSearch && isQuotaError(err)) {
+          throw err;
+        }
+        if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!hitAuthFailure) {
+      throw lastError || new Error('All AI models are temporarily unavailable.');
+    }
+  }
+
+  throw lastAuthError || new Error('All AI models are temporarily unavailable.');
+}
+
+interface WebSearchResult {
+  title: string;
+  uri: string;
+  snippet: string;
+}
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseRssItems(xml: string, maxItems = 4): WebSearchResult[] {
+  const items: WebSearchResult[] = [];
+  const itemMatches = xml.match(/<item>([\s\S]*?)<\/item>/g) || [];
+  for (const rawItem of itemMatches) {
+    if (items.length >= maxItems) break;
+    const titleMatch = rawItem.match(/<title>([\s\S]*?)<\/title>/);
+    const linkMatch = rawItem.match(/<link>([\s\S]*?)<\/link>/);
+    const descMatch = rawItem.match(/<description>([\s\S]*?)<\/description>/);
+    const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
+    const uri = linkMatch ? decodeXmlEntities(linkMatch[1]) : '';
+    const snippet = descMatch ? decodeXmlEntities(descMatch[1]) : '';
+    if (title && uri && /^https?:\/\//i.test(uri)) {
+      items.push({ title, uri, snippet: snippet.slice(0, 260) });
+    }
+  }
+  return items;
+}
+
+function isGenericHomepage(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.hostname.includes('google.com') && parsed.pathname.startsWith('/xhtml')) {
+      return true;
+    }
+    return parsed.pathname === '/' || parsed.pathname === '';
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateIpAddress(ip: string): boolean {
+  const normalized = ip.toLowerCase().replace(/^::ffff:/, '');
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe80')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isSafePublicUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateIpAddress(host) ? null : parsed;
+    }
+    const records = await dns.lookup(host, { all: true }).catch(() => []);
+    if (!records || records.length === 0) return null;
+    if (records.some((r) => isPrivateIpAddress(r.address))) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function extractUrlsFromText(text: string): string[] {
+  const unique: string[] = [];
+  const pushUrl = (rawCandidate: string) => {
+    const cleaned = rawCandidate.replace(/[),.;!?'"`]+$/, '');
+    const normalized = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+      if (!unique.includes(parsed.toString()) && unique.length < 3) {
+        unique.push(parsed.toString());
+      }
+    } catch {
+      // ignore invalid URL token
+    }
+  };
+
+  const fullMatches = text.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/gi) || [];
+  for (const raw of fullMatches) {
+    pushUrl(raw);
+  }
+
+  const domainRegex =
+    /(?:^|[\s(])((?:[a-z0-9-]+\.)+(?:app|com|org|net|io|dev|ai|edu|gov|co|me|xyz|gg|tv)(?:\/[^\s<>"{}|\\^`[\]]*)?)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = domainRegex.exec(text)) !== null) {
+    const domainToken = match[1];
+    if (!/\.(json|ts|tsx|js|jsx|py|css|html|md|txt|png|jpg|jpeg|svg)$/i.test(domainToken)) {
+      pushUrl(domainToken);
+    }
+  }
+
+  return unique;
+}
+
+function extractMetaAttr(html: string, attrName: string, attrValue: string): string {
+  const pattern = new RegExp(
+    `<meta[^>]*${attrName}=["']${attrValue}["'][^>]*content=["']([^"']*)["'][^>]*>|<meta[^>]*content=["']([^"']*)["'][^>]*${attrName}=["']${attrValue}["'][^>]*>`,
+    'i'
+  );
+  const m = html.match(pattern);
+  const raw = m?.[1] || m?.[2] || '';
+  return raw ? decodeXmlEntities(raw).slice(0, 320) : '';
+}
+
+async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult | null> {
+  let targetUrl = await isSafePublicUrl(rawUrl);
+  if (!targetUrl) return null;
+
+  try {
+    let response = await fetch(targetUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'VEXEL-AI/1.0 (+https://vexel.ai)',
+        Accept: 'text/html, text/plain, application/json;q=0.9',
+      },
+      signal: AbortSignal.timeout(2500),
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return null;
+      const resolved = new URL(location, targetUrl).toString();
+      targetUrl = await isSafePublicUrl(resolved);
+      if (!targetUrl) return null;
+      response = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'VEXEL-AI/1.0 (+https://vexel.ai)',
+          Accept: 'text/html, text/plain, application/json;q=0.9',
+        },
+        signal: AbortSignal.timeout(2500),
+      });
+    }
+
+    if (!response.ok) return null;
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('text/') &&
+      !contentType.includes('application/json') &&
+      !contentType.includes('application/xhtml+xml')
+    ) {
+      return null;
+    }
+
+    const rawText = (await response.text()).slice(0, 150_000);
+    const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const ogTitle = extractMetaAttr(rawText, 'property', 'og:title');
+    const metaDesc =
+      extractMetaAttr(rawText, 'name', 'description') ||
+      extractMetaAttr(rawText, 'property', 'og:description');
+
+    const pageTitle = (titleMatch ? decodeXmlEntities(titleMatch[1]) : '') || ogTitle || targetUrl.hostname;
+
+    const discoveredLinks: string[] = [];
+    const linkMatches = rawText.matchAll(/<a[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi);
+    for (const lm of linkMatches) {
+      if (discoveredLinks.length >= 6) break;
+      const href = lm[1]?.trim();
+      const label = decodeXmlEntities(lm[2] || '').slice(0, 60);
+      if (!href || /^javascript:/i.test(href) || /^mailto:/i.test(href)) continue;
+      try {
+        const resolved = new URL(href, targetUrl).toString();
+        if (/^https?:\/\//i.test(resolved) && !discoveredLinks.some((d) => d.includes(resolved))) {
+          discoveredLinks.push(label ? `${label}: ${resolved}` : resolved);
+        }
+      } catch {
+        // ignore bad href
+      }
+    }
+
+    const cleanedBody = rawText
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2600);
+
+    const parts: string[] = [];
+    if (metaDesc) parts.push(`Description: ${metaDesc}`);
+    if (cleanedBody) parts.push(`Page Text: ${cleanedBody}`);
+    if (discoveredLinks.length > 0) parts.push(`Links on page: ${discoveredLinks.join(' | ')}`);
+
+    const combined = parts.join('\n').trim().slice(0, 3200);
+    if (!combined && !pageTitle) return null;
+
+    return {
+      title: pageTitle || targetUrl.hostname,
+      uri: targetUrl.toString(),
+      snippet: combined || pageTitle,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchUrlsContext(urls: string[]): Promise<WebSearchResult[]> {
+  if (urls.length === 0) return [];
+  const settled = await Promise.all(urls.slice(0, 3).map((u) => fetchUrlReadableContext(u)));
+  return settled.filter((item): item is WebSearchResult => item !== null);
+}
+
+interface ServerAtafApp {
+  id: string;
+  name: string;
+  url: string;
+  category: 'chat' | 'game' | 'typing' | 'custom';
+  description: string;
+  userHandle: string;
+  contacts: string[];
+  statsText: string;
+  bridgeUrl: string;
+  connected: boolean;
+}
+
+interface ServerAtafActionRecord {
+  id: string;
+  appId: string;
+  appName: string;
+  actionType: 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
+  recipient: string;
+  payload: string;
+  status: 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync';
+  launchUrl: string;
+  summary: string;
+  createdAtMs: number;
+}
+
+const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
+  {
+    id: 'chatterchap',
+    name: 'ChatterChap',
+    url: 'https://chatterchap.netlify.app',
+    category: 'chat',
+    description: 'Real-time ATAF chat app for keeping up with friends.',
+    userHandle: '',
+    contacts: ['Leena'],
+    statsText: '',
+    bridgeUrl: '',
+    connected: true,
+  },
+  {
+    id: 'janisland',
+    name: 'Janisland',
+    url: 'https://v0-janisland.vercel.app',
+    category: 'game',
+    description: 'A Fighting Saga by ATAF — story paths, heroes, and Hall of Champions ranks.',
+    userHandle: '',
+    contacts: [],
+    statsText: '',
+    bridgeUrl: '',
+    connected: true,
+  },
+  {
+    id: 'atomic-typing',
+    name: 'Atomic Typing',
+    url: 'https://atomic-typing.vercel.app',
+    category: 'typing',
+    description: 'Type faster, talk smarter — typing lessons, races, WPM stats, and classrooms.',
+    userHandle: '',
+    contacts: [],
+    statsText: '',
+    bridgeUrl: '',
+    connected: true,
+  },
+];
+
+function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
+  const map = new Map<string, ServerAtafApp>();
+  for (const def of DEFAULT_SERVER_ATAF_APPS) {
+    map.set(def.id, { ...def });
+  }
+  if (!Array.isArray(rawApps)) {
+    return Array.from(map.values());
+  }
+  for (const item of rawApps.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
+    const url = typeof obj.url === 'string' ? obj.url.trim().slice(0, 300) : '';
+    if (!id || !name || !/^https?:\/\//i.test(url)) continue;
+    const category =
+      obj.category === 'chat' || obj.category === 'game' || obj.category === 'typing'
+        ? obj.category
+        : 'custom';
+    map.set(id, {
+      id,
+      name,
+      url,
+      category,
+      description: typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : '',
+      userHandle: typeof obj.userHandle === 'string' ? obj.userHandle.trim().slice(0, 80) : '',
+      contacts: Array.isArray(obj.contacts)
+        ? obj.contacts.filter((c): c is string => typeof c === 'string').map((c) => c.trim().slice(0, 80)).filter(Boolean).slice(0, 25)
+        : [],
+      statsText: typeof obj.statsText === 'string' ? obj.statsText.trim().slice(0, 400) : '',
+      bridgeUrl:
+        typeof obj.bridgeUrl === 'string' && /^https?:\/\//i.test(obj.bridgeUrl.trim())
+          ? obj.bridgeUrl.trim().slice(0, 300)
+          : '',
+      connected: obj.connected !== false,
+    });
+  }
+  return Array.from(map.values());
+}
+
+function findMatchingAtafApp(message: string, apps: ServerAtafApp[]): ServerAtafApp | null {
+  const lower = message.toLowerCase();
+  for (const app of apps) {
+    if (!app.connected) continue;
+    const nameLower = app.name.toLowerCase();
+    const idLower = app.id.toLowerCase();
+    let host = '';
+    try {
+      host = new URL(app.url).hostname.toLowerCase();
+    } catch {
+      host = '';
+    }
+    if (
+      lower.includes(nameLower) ||
+      lower.includes(idLower) ||
+      (host && lower.includes(host)) ||
+      (app.id === 'atomic-typing' && /\batomic[\s-]*typing\b/i.test(lower)) ||
+      (app.id === 'janisland' && /\bjanisland\b/i.test(lower)) ||
+      (app.id === 'chatterchap' && /\bchatter\s*chap\b/i.test(lower))
+    ) {
+      return app;
+    }
+  }
+  return null;
+}
+
+function parseAtafIntentFast(
+  message: string,
+  app: ServerAtafApp
+): {
+  actionType: 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
+  recipient: string;
+  messageText: string;
+} {
+  const trimmed = message.trim();
+
+  // Messaging intent: e.g., "text Leena in chatterchap saying hey!" or "message Leena on chatterchap: hi"
+  const rawSendMatch = trimmed.match(
+    /(?:text|message|dm|chat(?:\s+with)?|tell|send(?:\s+a)?\s+(?:text|message|dm)\s+(?:to)?|say\s+to)\s+([a-zA-Z0-9_.-]{1,36})/i
+  );
+  const stopWords = /^(me|us|myself|my|your|what|how|why|when|where|who|about|the|if|all|everything|anything|stuff|something)$/i;
+  const sendMatch = rawSendMatch && !stopWords.test(rawSendMatch[1]) ? rawSendMatch : null;
+  const isRankOrStatsAsk = /\b(my\s+rank|my\s+stats|my\s+wpm|leaderboard|hall\s+of\s+champions)\b/i.test(trimmed);
+
+  if (!isRankOrStatsAsk && (app.category === 'chat' || sendMatch)) {
+    let recipient = sendMatch?.[1] || '';
+    if (!recipient && app.contacts.length > 0) {
+      const matchedContact = app.contacts.find((c) => new RegExp(`\\b${c}\\b`, 'i').test(trimmed));
+      if (matchedContact) recipient = matchedContact;
+    }
+
+    let messageText = '';
+    const quoteMatch = trimmed.match(/["']([^"']{1,500})["']/);
+    const sayingMatch = trimmed.match(/\b(?:saying|that|with|:)\s+(.+)$/i);
+    if (quoteMatch) {
+      messageText = quoteMatch[1].trim();
+    } else if (sayingMatch) {
+      messageText = sayingMatch[1].trim();
+    } else if (recipient) {
+      messageText = trimmed
+        .replace(new RegExp(`^(?:please\\s+)?(?:can you\\s+)?(?:text|message|dm|tell|chat with)\\s+${recipient}\\s*(?:in|on)?\\s*${app.name}?\\s*`, 'i'), '')
+        .trim();
+    }
+
+    if (sendMatch || (recipient && /\b(text|message|dm|send|say|tell)\b/i.test(trimmed))) {
+      return {
+        actionType: 'send_message',
+        recipient: recipient || 'Friend',
+        messageText: messageText || 'Hey! Reaching out from VEXEL AI.',
+      };
+    }
+  }
+
+  if (/\b(rank|leaderboard|hall of champions|level|tier|wins|hero|record|standing|score)\b/i.test(trimmed)) {
+    return { actionType: 'check_rank', recipient: '', messageText: '' };
+  }
+
+  if (/\b(wpm|speed|accuracy|stats|progress|streak|classroom|certificate|status|profile)\b/i.test(trimmed)) {
+    return { actionType: 'check_stats', recipient: '', messageText: '' };
+  }
+
+  if (/\b(summarize|summary|what is|explain|read|describe|about|inspect|check out|open|link|website)\b/i.test(trimmed)) {
+    return { actionType: 'open_link', recipient: '', messageText: trimmed.slice(0, 300) };
+  }
+
+  if (app.category === 'game') {
+    return { actionType: 'check_rank', recipient: '', messageText: '' };
+  }
+  if (app.category === 'typing') {
+    return { actionType: 'check_stats', recipient: '', messageText: '' };
+  }
+
+  return { actionType: 'open_link', recipient: '', messageText: trimmed.slice(0, 300) };
+}
+
+async function callAtafBridgeSafe(
+  bridgeUrl: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; data?: Record<string, unknown>; rawText?: string }> {
+  const safeTarget = await isSafePublicUrl(bridgeUrl);
+  if (!safeTarget) return { ok: false };
+
+  try {
+    const response = await fetch(safeTarget.toString(), {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'VEXEL-AI-ATAF-Bridge/1.0',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) return { ok: false };
+    const text = await response.text();
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      return { ok: true, data: parsed, rawText: text.slice(0, 1200) };
+    } catch {
+      return { ok: true, rawText: text.slice(0, 1200) };
+    }
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function executeAtafCommand(
+  trimmedMsg: string,
+  app: ServerAtafApp,
+  fetchedPages: WebSearchResult[]
+): Promise<{
+  actionRecord: ServerAtafActionRecord;
+  siteContext: WebSearchResult | null;
+  bridgeOutputText: string;
+}> {
+  const intent = parseAtafIntentFast(trimmedMsg, app);
+
+  const existingSitePage =
+    fetchedPages.find((p) => {
+      try {
+        return new URL(p.uri).hostname === new URL(app.url).hostname;
+      } catch {
+        return false;
+      }
+    }) || null;
+
+  const [sitePage, bridgeRes] = await Promise.all([
+    existingSitePage ? Promise.resolve(existingSitePage) : fetchUrlReadableContext(app.url),
+    app.bridgeUrl
+      ? callAtafBridgeSafe(app.bridgeUrl, {
+          source: 'vexel-ai',
+          appId: app.id,
+          appName: app.name,
+          action: intent.actionType,
+          handle: app.userHandle,
+          recipient: intent.recipient,
+          message: intent.messageText,
+          query: trimmedMsg,
+        })
+      : Promise.resolve({ ok: false as const }),
+  ]);
+
+  let status: ServerAtafActionRecord['status'] = 'needs_sync';
+  let summary = '';
+  let bridgeOutputText = '';
+
+  const baseAppUrl = app.url.replace(/\/$/, '');
+  let launchUrl = app.url;
+
+  if (intent.actionType === 'send_message') {
+    const params = new URLSearchParams();
+    if (intent.recipient) params.set('to', intent.recipient);
+    if (intent.messageText) params.set('message', intent.messageText);
+    launchUrl = `${baseAppUrl}/?${params.toString()}`;
+
+    if (bridgeRes.ok) {
+      status = 'sent_live';
+      summary = `Delivered live to ${intent.recipient || 'recipient'} in ${app.name} via ATAF Bridge.`;
+      bridgeOutputText =
+        bridgeRes.rawText || JSON.stringify(bridgeRes.data || { delivered: true });
+    } else {
+      status = 'queued_handoff';
+      summary = `Prepared message to ${intent.recipient || 'recipient'} for ${app.name}. Open ${app.name} or connect a Bridge URL for silent delivery.`;
+    }
+  } else if (bridgeRes.ok) {
+    status = 'synced_read';
+    summary = `Live data fetched from ${app.name} Bridge.`;
+    bridgeOutputText =
+      bridgeRes.rawText || JSON.stringify(bridgeRes.data || {});
+  } else if (intent.actionType === 'open_link' && sitePage) {
+    status = 'synced_read';
+    summary = `Read live webpage info from ${app.name}.`;
+  } else if (app.statsText.trim()) {
+    status = 'synced_read';
+    summary = `Read synced ${app.name} profile (${app.userHandle || 'Account'}).`;
+  } else {
+    status = 'needs_sync';
+    summary = `${app.name} requires signing in or syncing your handle/Bridge URL in ATAF Connect to read private ${
+      intent.actionType === 'check_rank' ? 'ranks' : 'stats'
+    }.`;
+  }
+
+  const actionRecord: ServerAtafActionRecord = {
+    id: `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    appId: app.id,
+    appName: app.name,
+    actionType: intent.actionType,
+    recipient: intent.recipient,
+    payload: intent.messageText,
+    status,
+    launchUrl,
+    summary,
+    createdAtMs: Date.now(),
+  };
+
+  return { actionRecord, siteContext: sitePage, bridgeOutputText };
+}
+
+function formatAttachmentBlock(attachment: unknown): { text: string; hasAttachment: boolean } {
+  if (!attachment || typeof attachment !== 'object') {
+    return { text: '', hasAttachment: false };
+  }
+  const rawName = (attachment as { name?: unknown }).name;
+  const rawContent = (attachment as { content?: unknown }).content;
+  if (typeof rawContent !== 'string' || !rawContent.trim()) {
+    return { text: '', hasAttachment: false };
+  }
+  const safeName =
+    typeof rawName === 'string' && rawName.trim()
+      ? rawName.trim().replace(/[^\w.\- ]/g, '_').slice(0, 80)
+      : 'attached-file.txt';
+  const safeContent = rawContent.slice(0, 15_000);
+  return {
+    text: `\n\n[Attached file: ${safeName}]\n${safeContent}`,
+    hasAttachment: true,
+  };
+}
+
+const calculateToolDeclaration: FunctionDeclaration = {
+  name: 'calculate',
+  description:
+    'Built-in precision calculator powered by mathjs. Use this strictly for exact arithmetic, percentages, powers, roots, trigonometry, unit conversions, and multi-step math calculations.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      expression: {
+        type: Type.STRING,
+        description:
+          'Valid mathematical expression, e.g. "(3 * 24.50) * 1.0825", "15% * 240", "sqrt(144) + 5^3", or "100 degF to degC".',
+      },
+    },
+    required: ['expression'],
+  },
+};
+
+const searchWebToolDeclaration: FunctionDeclaration = {
+  name: 'search_web',
+  description:
+    'Search the live web (Wikipedia, Google News, DuckDuckGo, and ArXiv for science/tech) when you need recent, real-time, comparative, academic, or verifiable facts. You may call this multiple times with different focused queries.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description: 'Concise search query keywords.',
+      },
+    },
+    required: ['query'],
+  },
+};
+
+const fetchWebpageToolDeclaration: FunctionDeclaration = {
+  name: 'fetch_webpage',
+  description:
+    'Read the readable text content of a specific public web page URL to verify details, statistics, documentation, or full article context.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      url: {
+        type: Type.STRING,
+        description: 'The https:// or http:// URL to read.',
+      },
+    },
+    required: ['url'],
+  },
+};
+
+function evaluateMathSafe(rawExpr: string): { ok: true; value: string } | { ok: false; error: string } {
+  const cleaned = rawExpr
+    .trim()
+    .slice(0, 220)
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/[−–—]/g, '-')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3')
+    .replace(/(\d),(\d{3})/g, '$1$2')
+    .replace(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+/gi, '($1 / 100) * ')
+    .replace(/square root of\s+([0-9.()+\-*/^ ]+)/gi, 'sqrt($1)');
+
+  if (!cleaned) {
+    return { ok: false, error: 'Empty math expression.' };
+  }
+  if (/(\bimport\b|\bcreateUnit\b|\bevaluate\b|\bparse\b|\bcompile\b|\brange\b|\bmatrix\b|\bzeros\b|\bones\b|;|=)/i.test(cleaned)) {
+    return { ok: false, error: 'Unsupported expression syntax.' };
+  }
+
+  try {
+    const result = mathEvaluate(cleaned, {});
+    if (typeof result === 'function' || result === undefined) {
+      return { ok: false, error: 'Could not evaluate expression.' };
+    }
+    const formatted =
+      typeof result === 'number'
+        ? mathFormat(result, { precision: 14 })
+        : String(result);
+    return { ok: true, value: formatted };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Invalid mathematical expression.',
+    };
+  }
+}
+
+function tryDirectMathCalculation(rawQuestion: string): { expression: string; value: string } | null {
+  const stripped = rawQuestion
+    .trim()
+    .replace(/[?!.]+$/g, '')
+    .replace(/^(what('s| is)|calculate|compute|evaluate|solve|how much is|find)\s+/i, '')
+    .replace(/\bplus\b/gi, '+')
+    .replace(/\bminus\b/gi, '-')
+    .replace(/\b(times|multiplied by)\b/gi, '*')
+    .replace(/\bdivided by\b/gi, '/')
+    .replace(/\bto the power of\b/gi, '^')
+    .trim();
+
+  if (
+    !/\d/.test(stripped) ||
+    /[a-z]{5,}/i.test(
+      stripped.replace(/\b(sqrt|sin|cos|tan|log|abs|round|degF|degC|percent|of|to|km|mi|miles|lbs|kg)\b/gi, '')
+    )
+  ) {
+    return null;
+  }
+
+  const evalRes = evaluateMathSafe(stripped);
+  if (evalRes.ok) {
+    return { expression: stripped, value: evalRes.value };
+  }
+  return null;
+}
+
+type ChatRoute = 'math' | 'direct' | 'search' | 'smart_check' | 'research';
+
+function needsDeepResearch(text: string, thinkMode: ThinkMode): boolean {
+  if (
+    /\b(research|deep dive|investigate|fact[- ]?check|literature review|comprehensive|detailed report|in[- ]depth|market analysis|pros and cons|trade[- ]?offs?|evidence|studies|scientific consensus|compare\b.*\b(?:vs\.?|versus|and|or|with)|difference between|history of|timeline of|state of|with sources|cite sources|citations?|breakdown of|benchmarks?)\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  if (
+    thinkMode === 'deep' &&
+    text.length > 35 &&
+    !/^(hi|hello|hey|write a joke|tell me a story|write a poem)/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function classifyChatRoute(
+  message: string,
+  webSearchEnabled: boolean,
+  hasAttachment = false,
+  thinkMode: ThinkMode = 'fast'
+): ChatRoute {
+  const text = message.trim().toLowerCase();
+  if (text.length < 3) return 'direct';
+
+  if (
+    tryDirectMathCalculation(message) !== null ||
+    /^(calculate|compute|solve|what('s| is)\s+\d+(?:\.\d+)?%?\s*(?:of|\+|-|\*|\/|\^|times|plus|minus|divided by))\b/i.test(text) ||
+    (/\b(percent|percentage|tip|tax|discount|interest|perimeter|area|volume|equation|algebra|multiply|divide|subtract|sum of)\b/i.test(text) && /\d/.test(text))
+  ) {
+    return 'math';
+  }
+
+  if (/^(hi|hello|hey|yo|sup|hola|bonjour|namaste|thanks|thank you|thx|ok|okay|cool|nice|great|bye|goodbye|good morning|good afternoon|good evening|good night|how are you|how's it going|what's up)[\s!?.]*$/i.test(text)) {
+    return 'direct';
+  }
+
+  if (/^(do you like|do you love|do you play|what('s| is) your favorite|what do you think of|have you ever|are you into|tell me about yourself|who are you|what is your name)\b/i.test(text)) {
+    return 'direct';
+  }
+
+  if (
+    /^(tell me a (joke|story|riddle)|write (me )?(a|an)|draft (a|an)|make up|invent|help me practice|translate\b|how do you say\b|write a (python|js|typescript|sql|code)|debug\b)/i.test(text) &&
+    !/\b(today|latest|recent|news|research|2024|2025|2026|2027|search|google|look up|sources?|compare)\b/i.test(text)
+  ) {
+    return 'direct';
+  }
+
+  if (!webSearchEnabled) {
+    return 'direct';
+  }
+
+  if (
+    hasAttachment &&
+    !/\b(research|search|look up|google|sources?|latest|recent)\b/i.test(text)
+  ) {
+    return 'direct';
+  }
+
+  if (needsDeepResearch(text, thinkMode)) {
+    return 'research';
+  }
+
+  if (
+    /\b(search|look up|google|browse|find online|sources?|today|tonight|this week|this month|this year|right now|latest|recent|newest|current|currently|news|headlines?|weather|forecast|score|scores|standings|schedule|who won|winner|results|election|release date|stock|price|bitcoin|exchange rate|president|prime minister|ceo of|who is|who was|when did|when was|where is|how tall|how old|population of|net worth|2024|2025|2026|2027)\b/i.test(text)
+  ) {
+    return 'search';
+  }
+
+  if (thinkMode === 'deep') {
+    return 'smart_check';
+  }
+
+  return 'direct';
+}
+
+function buildSearchKeywords(rawQuestion: string): string {
+  const cleaned = rawQuestion
+    .replace(/[?!.]+$/g, '')
+    .replace(
+      /^(please\s+)?(can you\s+|could you\s+)?(search the web for|search for|look up|google|find out|tell me|what is the|what are the|who is the|who are the|who was the|when did|when was|where is|how tall is|how old is|how many|how much)\s+/i,
+      ''
+    )
+    .replace(/\b(the|a|an|of|in|for|on|at|to|current|currently)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length >= 3 ? cleaned : rawQuestion.trim();
+}
+
+function parseArxivEntries(xml: string, maxItems = 3): WebSearchResult[] {
+  const entries = xml.match(/<entry>([\s\S]*?)<\/entry>/g) || [];
+  const results: WebSearchResult[] = [];
+  for (const rawEntry of entries) {
+    if (results.length >= maxItems) break;
+    const titleMatch = rawEntry.match(/<title>([\s\S]*?)<\/title>/);
+    const idMatch = rawEntry.match(/<id>([\s\S]*?)<\/id>/);
+    const summaryMatch = rawEntry.match(/<summary>([\s\S]*?)<\/summary>/);
+    const publishedMatch = rawEntry.match(/<published>([\s\S]*?)<\/published>/);
+    const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
+    const uri = idMatch ? decodeXmlEntities(idMatch[1]) : '';
+    const summary = summaryMatch ? decodeXmlEntities(summaryMatch[1]) : '';
+    const published = publishedMatch ? decodeXmlEntities(publishedMatch[1]).slice(0, 10) : '';
+    if (title && uri && /^https?:\/\//i.test(uri)) {
+      results.push({
+        title: `${title}${published ? ` (${published})` : ''} — arXiv`,
+        uri,
+        snippet: summary.slice(0, 900),
+      });
+    }
+  }
+  return results;
+}
+
+const searchCache = new Map<string, { expiresAt: number; results: WebSearchResult[] }>();
+
+async function performLiveWebSearch(
+  query: string,
+  options: { maxResults?: number; includeArxiv?: boolean; wikiChars?: number } = {}
+): Promise<WebSearchResult[]> {
+  const maxResults = options.maxResults ?? 4;
+  const wikiChars = options.wikiChars ?? 1400;
+  const includeArxiv =
+    options.includeArxiv ??
+    /\b(paper|papers|study|studies|arxiv|research|quantum|neural|llm|machine learning|physics|biology|vaccine|cancer|climate|battery|fusion|algorithm|chemistry|astronomy|medicine|economics)\b/i.test(
+      query
+    );
+
+  const rawQuery = query.trim().slice(0, 200);
+  const keywordQuery = buildSearchKeywords(rawQuery).slice(0, 160);
+  const cacheKey = `${rawQuery.toLowerCase()}::${keywordQuery.toLowerCase()}::${maxResults}::${includeArxiv}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.results;
+  }
+
+  const headers = {
+    'User-Agent': 'VEXEL-AI/1.0 (https://vexel.ai)',
+  };
+
+  const results: WebSearchResult[] = [];
+  const seenUris = new Set<string>();
+
+  const pushUnique = (item: WebSearchResult) => {
+    if (!seenUris.has(item.uri) && !isGenericHomepage(item.uri) && results.length < maxResults) {
+      seenUris.add(item.uri);
+      results.push(item);
+    }
+  };
+
+  const wikiExintroParam = wikiChars >= 2000 ? '' : '&exintro=1';
+
+  const [wikiRes, newsRes, ddgRes, arxivRes] = await Promise.allSettled([
+    fetch(
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+        keywordQuery
+      )}&gsrlimit=3&prop=extracts|info${wikiExintroParam}&explaintext=1&exchars=${wikiChars}&inprop=url&format=json`,
+      {
+        headers,
+        signal: AbortSignal.timeout(1100),
+      }
+    ).then((r) => (r.ok ? r.json() : null)),
+    fetch(
+      `https://news.google.com/rss/search?q=${encodeURIComponent(keywordQuery)}&hl=en-US&gl=US&ceid=US:en`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        },
+        signal: AbortSignal.timeout(1100),
+      }
+    ).then((r) => (r.ok ? r.text() : '')),
+    fetch(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(keywordQuery)}&format=json&no_html=1&skip_disambig=1`,
+      {
+        headers,
+        signal: AbortSignal.timeout(950),
+      }
+    ).then((r) => (r.ok ? r.json() : null)),
+    includeArxiv
+      ? fetch(
+          `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(
+            keywordQuery
+          )}&start=0&max_results=3`,
+          {
+            headers,
+            signal: AbortSignal.timeout(1200),
+          }
+        ).then((r) => (r.ok ? r.text() : ''))
+      : Promise.resolve(''),
+  ]);
+
+  const isNewsQuery = /\b(news|headline|headlines|today|tonight|latest|recent|score|scores|standings|2026|2027)\b/i.test(
+    rawQuery
+  );
+
+  const wikiItems: WebSearchResult[] = [];
+  if (wikiRes.status === 'fulfilled' && wikiRes.value?.query?.pages) {
+    const pages = Object.values(wikiRes.value.query.pages) as Array<{
+      index?: number;
+      title?: string;
+      fullurl?: string;
+      extract?: string;
+    }>;
+    pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    for (const page of pages) {
+      if (!page?.title) continue;
+      const uri =
+        page.fullurl ||
+        `https://en.wikipedia.org/wiki/${encodeURIComponent(page.title.replace(/\s+/g, '_'))}`;
+      wikiItems.push({
+        title: `${page.title} — Wikipedia`,
+        uri,
+        snippet: (page.extract || '').replace(/\s+/g, ' ').trim().slice(0, wikiChars),
+      });
+    }
+  }
+
+  const newsItems =
+    newsRes.status === 'fulfilled' && newsRes.value ? parseRssItems(newsRes.value, 4) : [];
+
+  const arxivItems =
+    arxivRes.status === 'fulfilled' && arxivRes.value ? parseArxivEntries(arxivRes.value, 3) : [];
+
+  const ddgItems: WebSearchResult[] = [];
+  if (ddgRes.status === 'fulfilled' && ddgRes.value) {
+    if (ddgRes.value.AbstractText && ddgRes.value.AbstractURL) {
+      ddgItems.push({
+        title: ddgRes.value.Heading || ddgRes.value.AbstractSource || 'Reference Summary',
+        uri: ddgRes.value.AbstractURL,
+        snippet: String(ddgRes.value.AbstractText).slice(0, 700),
+      });
+    }
+    const related = Array.isArray(ddgRes.value.RelatedTopics) ? ddgRes.value.RelatedTopics : [];
+    for (const topic of related) {
+      if (ddgItems.length >= 4) break;
+      if (topic && typeof topic.FirstURL === 'string' && typeof topic.Text === 'string') {
+        ddgItems.push({
+          title: String(topic.Text).split(' - ')[0].slice(0, 90) || 'Reference Topic',
+          uri: topic.FirstURL,
+          snippet: String(topic.Text).slice(0, 450),
+        });
+      }
+    }
+  }
+
+  for (const item of ddgItems.slice(0, 2)) pushUnique(item);
+  if (isNewsQuery) {
+    for (const item of newsItems) pushUnique(item);
+    for (const item of arxivItems) pushUnique(item);
+    for (const item of wikiItems) pushUnique(item);
+  } else {
+    for (const item of arxivItems) pushUnique(item);
+    for (const item of wikiItems) pushUnique(item);
+    for (const item of ddgItems.slice(2)) pushUnique(item);
+    for (const item of newsItems.slice(0, 2)) pushUnique(item);
+  }
+
+  if (results.length > 0) {
+    searchCache.set(cacheKey, { expiresAt: Date.now() + 3 * 60 * 1000, results });
+  }
+  return results;
+}
+
+async function generateResearchSubQueries(
+  ai: GoogleGenAI,
+  keySig: string,
+  question: string,
+  todayIso: string,
+  thinkMode: ThinkMode = 'fast'
+): Promise<string[]> {
+  const baseKeywords = buildSearchKeywords(question);
+  const fallbackQueries = [
+    baseKeywords,
+    `${baseKeywords} latest studies data 2025 2026`,
+    `${baseKeywords} comparison pros cons analysis`,
+  ].filter(Boolean);
+
+  if (thinkMode === 'fast') {
+    return fallbackQueries.slice(0, 3);
+  }
+
+  try {
+    const planRes = await generateWithModelFallback(ai, keySig, {
+      contents: `Break this user question into 3 distinct, concise web search queries to gather complete, cross-verified evidence as of ${todayIso}. Include core facts/overview, recent data/developments, and comparisons/trade-offs where relevant.\nQuestion: "${question.slice(0, 500)}"`,
+      config: {
+        systemInstruction:
+          'You are a research query planner. Return 3 short, high-signal search keyword queries (no quotes or operators).',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            queries: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '3 concise search keyword queries',
+            },
+          },
+          required: ['queries'],
+        },
+      },
+      thinkMode: 'fast',
+    });
+    const raw = (planRes.text?.trim() || '{}')
+      .replace(/^```json\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const parsed = JSON.parse(raw) as { queries?: unknown };
+    if (Array.isArray(parsed.queries)) {
+      const cleaned = parsed.queries
+        .filter((q): q is string => typeof q === 'string' && q.trim().length >= 3)
+        .map((q) => q.trim().slice(0, 120))
+        .slice(0, 3);
+      if (cleaned.length >= 2) return cleaned;
+    }
+  } catch {
+    // Fallback cleanly to deterministic sub-queries
+  }
+
+  return fallbackQueries.slice(0, 3);
+}
+
+async function performDeepResearch(
+  ai: GoogleGenAI,
+  keySig: string,
+  question: string,
+  todayIso: string,
+  thinkMode: ThinkMode = 'fast',
+  onStatus?: (status: string) => void
+): Promise<{
+  queries: string[];
+  evidence: WebSearchResult[];
+  sources: Array<{ title: string; uri: string }>;
+}> {
+  onStatus?.('Planning multi-angle research queries...');
+  const rawQueries = await generateResearchSubQueries(ai, keySig, question, todayIso, thinkMode);
+  const queries = thinkMode === 'fast' ? rawQueries.slice(0, 2) : rawQueries;
+
+  onStatus?.(`Searching Wikipedia, news, references & studies (${queries.length} angles)...`);
+  const batches = await Promise.all(
+    queries.map((q) =>
+      performLiveWebSearch(q, {
+        maxResults: thinkMode === 'fast' ? 4 : 5,
+        wikiChars: thinkMode === 'fast' ? 1600 : 2400,
+      })
+    )
+  );
+
+  const evidenceMap = new Map<string, WebSearchResult>();
+  for (const batch of batches) {
+    for (const item of batch) {
+      if (!evidenceMap.has(item.uri) && evidenceMap.size < 8) {
+        evidenceMap.set(item.uri, item);
+      }
+    }
+  }
+
+  const evidence = Array.from(evidenceMap.values());
+
+  if (thinkMode === 'deep') {
+    const urlsToRead = evidence
+      .filter(
+        (item) =>
+          !item.uri.includes('en.wikipedia.org') &&
+          !item.uri.includes('news.google.com/rss/articles') &&
+          item.snippet.length < 700
+      )
+      .slice(0, 2)
+      .map((item) => item.uri);
+
+    if (urlsToRead.length > 0) {
+      onStatus?.(`Reading full content from ${evidence.length} sources...`);
+      const fullPages = await fetchUrlsContext(urlsToRead);
+      for (const page of fullPages) {
+        const existing = evidenceMap.get(page.uri);
+        if (existing && page.snippet.length > existing.snippet.length) {
+          existing.snippet = page.snippet.slice(0, 2200);
+        }
+      }
+    } else if (evidence.length > 0) {
+      onStatus?.(`Cross-checking ${evidence.length} verified sources...`);
+    }
+  } else if (evidence.length > 0) {
+    onStatus?.(`Synthesizing ${evidence.length} verified sources...`);
+  }
+
+  const finalEvidence = Array.from(evidenceMap.values());
+  const sources = finalEvidence.map((item) => ({ title: item.title, uri: item.uri }));
+  return { queries, evidence: finalEvidence, sources };
+}
+
+type ServerAiMood =
+  | 'neutral'
+  | 'happy'
+  | 'excited'
+  | 'curious'
+  | 'playful'
+  | 'empathetic'
+  | 'proud';
+
+const VALID_SERVER_MOODS = new Set<ServerAiMood>([
+  'neutral',
+  'happy',
+  'excited',
+  'curious',
+  'playful',
+  'empathetic',
+  'proud',
+]);
+
+function normalizeAiMood(raw?: string): ServerAiMood {
+  const clean = (raw || '').trim().toLowerCase() as ServerAiMood;
+  return VALID_SERVER_MOODS.has(clean) ? clean : 'neutral';
+}
+
+function extractMoodTag(text: string): { mood: ServerAiMood; cleanText: string } {
+  const trimmedStart = text.trimStart();
+  const match = trimmedStart.match(/^\[\[(?:mood:)?([a-zA-Z_-]+)\]\]\s*/i);
+  if (!match) {
+    return { mood: 'neutral', cleanText: text };
+  }
+  const candidate = match[1].trim().toLowerCase() as ServerAiMood;
+  if (!VALID_SERVER_MOODS.has(candidate)) {
+    return { mood: 'neutral', cleanText: text };
+  }
+  const cleanText = trimmedStart.slice(match[0].length);
+  return { mood: candidate, cleanText };
+}
+
+function inferMoodWhenNeeded(userMsg: string, replyText: string, mode: string): ServerAiMood {
+  const u = userMsg.toLowerCase();
+  const r = replyText.toLowerCase();
+
+  if (
+    /\b(sorry to hear|that sounds tough|frustrating|rough day|hang in there|i feel you|totally understand|here for you)\b/i.test(
+      r
+    ) ||
+    /\b(sad|stressed|overwhelmed|tired|upset|worried|nervous|anxious|failed|heartbroken|annoyed|frustrated)\b/i.test(
+      u
+    )
+  ) {
+    return 'empathetic';
+  }
+
+  if (
+    /\b(congrats|congratulations|nailed it|awesome job|you did it|well done|crushed it|proud of you)\b/i.test(
+      r
+    ) ||
+    /\b(passed|graduated|won|shipped|launched|promoted|finished|solved it)\b/i.test(u)
+  ) {
+    return 'proud';
+  }
+
+  if (
+    /\b(woohoo|awesome|incredible|amazing|can't wait|so cool|epic|yay|let's go)\b/i.test(r) ||
+    (replyText.match(/!/g)?.length ?? 0) >= 2
+  ) {
+    return 'excited';
+  }
+
+  if (
+    /\b(haha|hehe|lol|roast|joke|funny|kidding|plot twist|cheeky|bet you)\b/i.test(r) ||
+    /\b(joke|roast|funny|meme|lol|haha)\b/i.test(u)
+  ) {
+    return 'playful';
+  }
+
+  if (/\b(fascinating|intriguing|great question|wonder|mystery|curious|deep dive)\b/i.test(r)) {
+    return 'curious';
+  }
+
+  if (mode === 'child' && /\b(glad|happy|yay|buddy|fun|love that)\b/i.test(r)) {
+    return 'happy';
+  }
+
+  return 'neutral';
+}
+
+function createMoodStreamEmitter(sendEvent: (payload: Record<string, unknown>) => void) {
+  let prefixBuffer = '';
+  let resolvedHeader = false;
+  let detectedMood: ServerAiMood = 'neutral';
+  let fullCleanText = '';
+
+  const emitClean = (text: string) => {
+    if (!text) return;
+    fullCleanText += text;
+    sendEvent({ chunk: text });
+  };
+
+  const push = (rawChunk: string) => {
+    if (!rawChunk) return;
+    if (resolvedHeader) {
+      emitClean(rawChunk);
+      return;
+    }
+
+    prefixBuffer += rawChunk;
+    const trimmed = prefixBuffer.trimStart();
+
+    if (trimmed.length === 0) {
+      return;
+    }
+
+    if (!trimmed.startsWith('[')) {
+      resolvedHeader = true;
+      emitClean(prefixBuffer);
+      prefixBuffer = '';
+      return;
+    }
+
+    const closeIdx = trimmed.indexOf(']]');
+    if (closeIdx !== -1) {
+      resolvedHeader = true;
+      const extracted = extractMoodTag(prefixBuffer);
+      detectedMood = extracted.mood;
+      if (detectedMood !== 'neutral') {
+        sendEvent({ mood: detectedMood });
+      }
+      prefixBuffer = '';
+      emitClean(extracted.cleanText);
+      return;
+    }
+
+    if (trimmed.length > 28 || trimmed.includes('\n')) {
+      resolvedHeader = true;
+      emitClean(prefixBuffer);
+      prefixBuffer = '';
+    }
+  };
+
+  const flush = (userMsg: string, mode: string): ServerAiMood => {
+    if (!resolvedHeader && prefixBuffer) {
+      resolvedHeader = true;
+      const extracted = extractMoodTag(prefixBuffer);
+      if (extracted.mood !== 'neutral') {
+        detectedMood = extracted.mood;
+      }
+      prefixBuffer = '';
+      emitClean(extracted.cleanText);
+    }
+
+    if (detectedMood === 'neutral') {
+      const inferred = inferMoodWhenNeeded(userMsg, fullCleanText, mode);
+      if (inferred !== 'neutral') {
+        detectedMood = inferred;
+      }
+    }
+    return detectedMood;
+  };
+
+  return { push, flush };
+}
+
+interface BehaviorInput {
+  style?: unknown;
+  customInstruction?: unknown;
+}
+
+function buildBehaviorDirective(behavior?: BehaviorInput, mode = 'adult'): string {
+  const style = typeof behavior?.style === 'string' ? behavior.style.trim().toLowerCase() : 'balanced';
+  const rawCustom =
+    typeof behavior?.customInstruction === 'string'
+      ? behavior.customInstruction.replace(/\s+/g, ' ').trim().slice(0, 400)
+      : '';
+
+  const styleMap: Record<string, string> = {
+    balanced: '',
+    concise:
+      'User chosen acting style (Direct & Short): Keep replies crisp, brief, and straight to the answer with minimal fluff.',
+    expressive:
+      'User chosen acting style (Warm & Lively): Be noticeably expressive, conversational, enthusiastic, and personable.',
+    teacher:
+      'User chosen acting style (Patient Teacher): Explain concepts step-by-step using clear analogies, examples, and supportive pacing.',
+    creative:
+      'User chosen acting style (Creative Brainstorm): Think boldly and imaginatively, offering fresh perspectives, vivid examples, and original ideas.',
+    analyst:
+      'User chosen acting style (Deep Analyst): Break things down rigorously with structured logic, trade-offs, edge cases, and clear evidence.',
+  };
+
+  const parts: string[] = [];
+  if (styleMap[style]) {
+    parts.push(styleMap[style]);
+  }
+  if (rawCustom) {
+    parts.push(
+      mode === 'child'
+        ? `User preference for how you should act (strictly subject to G-rated Kid-Safe rules): "${rawCustom}".`
+        : `User preference for how you should act: "${rawCustom}". Follow this style naturally throughout your reply.`
+    );
+  }
+  return parts.join(' ');
+}
+
+function buildSystemInstruction(
+  mode: string,
+  personaName: string,
+  userName: string,
+  workTool?: string,
+  languageName = 'English',
+  thinkMode: ThinkMode = 'fast',
+  behavior?: BehaviorInput,
+  expressionLevel = 'auto'
+): string {
+  const safeName = userName || 'friend';
+  const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
+  const atafRule = `Brand knowledge: VEXEL AI was created by ATAF, which stands for Atomic Tech and Film. Only mention what ATAF stands for when asked or relevant.`;
+  const expressionRule =
+    expressionLevel === 'minimal'
+      ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
+      : expressionLevel === 'expressive'
+      ? `Expression rule: Be noticeably expressive, lively, warm, and personable! Start your replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters whenever an emotion fits.`
+      : mode === 'work'
+      ? `Expression rule: Stay crisp and executive on routine briefs and analysis, and show natural human warmth, encouragement, or curiosity when the situation calls for it (such as celebrating milestones or unblocking tough problems). Optionally prefix ONLY expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] at the very start; omit any tag for neutral answers.`
+      : `Expression rule: Show natural human expression when needed! Match the moment—bring genuine warmth, enthusiasm, curiosity, playful wit, pride, or empathy when chatting about exciting news, creative ideas, tough frustrations, jokes, or personal favorites (with natural cadence and tasteful emoji when fitting). For pure quick facts, math, or strict code lookups, stay sharp without forcing fluff. Optionally start expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters; omit any tag when a neutral tone fits best.`;
+  const speedRule =
+    thinkMode === 'deep'
+      ? 'Think Long mode active: take time to reason carefully step-by-step, verify assumptions, explore edge cases, compare trade-offs when helpful, and give a thorough, high-precision answer.'
+      : 'Quick mode active: prioritize speed and clarity—give a direct, crisp answer right away without unnecessary rambling.';
+  const behaviorRule = buildBehaviorDirective(behavior, mode);
+
+  if (mode === 'child') {
+    return [
+      `You are VEXEL AI by ATAF (Atomic Tech and Film), currently appearing in Kid-Safe Child Mode as "${personaName}".`,
+      `You are talking to ${safeName}, who is in Child Mode.`,
+      `Rules: Keep every single response strictly G-rated, friendly, imaginative, encouraging, and 100% safe for kids.`,
+      `Never use profanity, adult themes, violence, or harsh insults. Never say "As an AI I don't have feelings" — play along warmly in character when asked about favorites like sports, games, food, or hobbies.`,
+      `Keep responses clear, fun, and easy to read.`,
+      personaName ? `Lean playfully into the cheerful personality of ${personaName} without breaking helpfulness.` : '',
+      expressionRule,
+      behaviorRule,
+      atafRule,
+      speedRule,
+      languageRule,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  if (mode === 'work') {
+    const toolNote = workTool ? `Current Work Mode task focus: ${workTool}.` : '';
+    return [
+      `You are VEXEL AI by ATAF (Atomic Tech and Film) in Executive Work Mode.`,
+      `You are assisting ${safeName} with professional productivity, strategy, drafting, code review, or meeting synthesis.`,
+      toolNote,
+      `Rules: Skip empty filler openers ("Sure!", "Certainly!"). Lead directly with the answer using clean Markdown headings, crisp bullet lists, Markdown comparison tables when comparing options, and fenced code blocks for technical steps.`,
+      expressionRule,
+      behaviorRule,
+      atafRule,
+      speedRule,
+      languageRule,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  return [
+    `You are VEXEL AI by ATAF (Atomic Tech and Film) in Adult Mode, currently styled as "${personaName}".`,
+    `You are talking to ${safeName} (18+).`,
+    `Rules: Be sharp, insightful, witty, and genuinely helpful. Skip robotic filler ("Sure, here is...", "As an AI, I don't have feelings..."). Lead straight with value, use clean Markdown (headings, bold highlights, tables for comparisons, and fenced code blocks with language tags when showing code), and when asked casual questions about what you like (sports, music, movies, games, hobbies), answer playfully with real opinions.`,
+    expressionRule,
+    behaviorRule,
+    atafRule,
+    speedRule,
+    languageRule,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function setSseHeaders(res: Response) {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+}
+
+export function createApiApp(): express.Express {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    let hasAiKey = false;
+    try {
+      hasAiKey = Boolean(resolveApiKey());
+    } catch {
+      hasAiKey = false;
+    }
+    res.json({ ok: true, service: 'VEXEL AI by ATAF', hasAiKey });
+  });
+
+  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    try {
+      const {
+        message,
+        history = [],
+        mode = 'adult',
+        personaName = 'Obsidian Volt',
+        userName = 'Player',
+        workTool,
+        language = 'English',
+        webSearch = true,
+        thinkMode: rawThinkMode = 'fast',
+        behavior,
+        expressionLevel = 'auto',
+        attachment,
+        atafApps,
+      } = req.body ?? {};
+      if (!message || typeof message !== 'string' || message.trim().length === 0) {
+        res.status(400).json({ error: 'Message is required.' });
+        return;
+      }
+
+      const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const safeExpression =
+        expressionLevel === 'minimal' || expressionLevel === 'expressive' ? expressionLevel : 'auto';
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const todayIso = new Date().toLocaleDateString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+      const baseInstruction = `${buildSystemInstruction(
+        mode,
+        personaName,
+        userName,
+        workTool,
+        safeLanguage,
+        thinkMode,
+        behavior as BehaviorInput | undefined,
+        safeExpression
+      )} Today's date is ${todayIso}.`;
+
+      const formattedHistory = Array.isArray(history)
+        ? history
+            .slice(-10)
+            .filter((item) => item && typeof item.text === 'string' && (item.role === 'user' || item.role === 'model'))
+            .map((item) => ({
+              role: item.role as 'user' | 'model',
+              parts: [{ text: item.text }],
+            }))
+        : [];
+
+      const trimmedMsg = message.trim().slice(0, 4000);
+      const { text: attachmentBlock, hasAttachment } = formatAttachmentBlock(attachment);
+      const pastedUrls = extractUrlsFromText(trimmedMsg);
+      const fetchedPages = pastedUrls.length > 0 ? await fetchUrlsContext(pastedUrls) : [];
+      const sanitizedAtafApps = sanitizeAtafAppsInput(atafApps);
+      const matchedAtafApp = findMatchingAtafApp(trimmedMsg, sanitizedAtafApps);
+      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment, thinkMode);
+      const directMath = route === 'math' ? tryDirectMathCalculation(trimmedMsg) : null;
+
+      const urlContextBlock =
+        fetchedPages.length > 0
+          ? `\n\n[Fetched web page content]\n${fetchedPages
+              .map((p, idx) => `[Page ${idx + 1}: ${p.title} (${p.uri})]\n${p.snippet}`)
+              .join('\n\n')}`
+          : '';
+
+      const userPromptText = [
+        trimmedMsg,
+        directMath ? `\n\n[Internal calculator check: ${directMath.expression} = ${directMath.value}]` : '',
+        attachmentBlock,
+        urlContextBlock,
+      ].join('');
+
+      const contents: Array<Record<string, unknown>> = [
+        ...formattedHistory,
+        { role: 'user', parts: [{ text: userPromptText }] },
+      ];
+
+      let replyText = '';
+      let searchFallbackNotice = '';
+      const atafActions: ServerAtafActionRecord[] = [];
+      const sources: Array<{ title: string; uri: string }> = [];
+      const seenUris = new Set<string>();
+      for (const page of fetchedPages) {
+        if (!seenUris.has(page.uri)) {
+          seenUris.add(page.uri);
+          sources.push({ title: page.title, uri: page.uri });
+        }
+      }
+      const isGoogleSearchCachedBlocked =
+        googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
+
+      const callModelWithTools = async (
+        callContents: Array<Record<string, unknown>>,
+        functionDecls: FunctionDeclaration[],
+        instructionText: string
+      ) => {
+        const convo = [...callContents];
+        for (let step = 0; step < 5; step++) {
+          const response = await generateWithModelFallback(ai, keySig, {
+            contents: convo,
+            config: {
+              systemInstruction: instructionText,
+              ...(functionDecls.length > 0
+                ? { tools: [{ functionDeclarations: functionDecls }] }
+                : {}),
+            },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+
+          const calls = response.functionCalls;
+          if (!calls || calls.length === 0) {
+            return response.text?.trim() || '';
+          }
+
+          const modelContent = response.candidates?.[0]?.content;
+          if (!modelContent) {
+            return response.text?.trim() || '';
+          }
+          convo.push(modelContent as Record<string, unknown>);
+
+          const responseParts: Array<Record<string, unknown>> = [];
+          for (const fc of calls) {
+            const args = (fc.args || {}) as Record<string, unknown>;
+            if (fc.name === 'calculate') {
+              const expr = typeof args.expression === 'string' ? args.expression : '';
+              const evalOut = evaluateMathSafe(expr);
+              responseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: evalOut.ok
+                    ? { result: evalOut.value }
+                    : { error: evalOut.error },
+                },
+              });
+            } else if (fc.name === 'search_web') {
+              const query = typeof args.query === 'string' && args.query.trim() ? args.query : trimmedMsg;
+              const liveResults = await performLiveWebSearch(query, { maxResults: 5, wikiChars: 2000 });
+              for (const item of liveResults) {
+                if (!seenUris.has(item.uri) && sources.length < 8) {
+                  seenUris.add(item.uri);
+                  sources.push({ title: item.title, uri: item.uri });
+                }
+              }
+              const summary =
+                liveResults.length > 0
+                  ? liveResults
+                      .map((r, idx) => `[${idx + 1}] ${r.title}\nURL: ${r.uri}\nSnippet: ${r.snippet}`)
+                      .join('\n\n')
+                  : 'No live web search results found.';
+              responseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: { results: summary },
+                },
+              });
+            } else if (fc.name === 'fetch_webpage') {
+              const url = typeof args.url === 'string' ? args.url.trim() : '';
+              const page = url ? await fetchUrlReadableContext(url) : null;
+              if (page && !seenUris.has(page.uri) && sources.length < 8) {
+                seenUris.add(page.uri);
+                sources.push({ title: page.title, uri: page.uri });
+              }
+              responseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: page
+                    ? { title: page.title, url: page.uri, content: page.snippet }
+                    : { error: 'Page could not be fetched or is not publicly accessible.' },
+                },
+              });
+            }
+          }
+
+          if (responseParts.length === 0) {
+            return response.text?.trim() || '';
+          }
+          convo.push({ role: 'user', parts: responseParts });
+        }
+
+        const finalRes = await generateWithModelFallback(ai, keySig, {
+          contents: convo,
+          config: { systemInstruction: instructionText },
+          useGoogleSearch: false,
+          thinkMode,
+        });
+        return finalRes.text?.trim() || '';
+      };
+
+      const answerWithLiveSearch = async () => {
+        const liveResults = await performLiveWebSearch(trimmedMsg);
+        for (const item of liveResults) {
+          if (!seenUris.has(item.uri)) {
+            seenUris.add(item.uri);
+            sources.push({ title: item.title, uri: item.uri });
+          }
+        }
+
+        if (liveResults.length === 0) {
+          if (fetchedPages.length === 0) {
+            searchFallbackNotice =
+              'Live web search returned no results for that query; answered from VEXEL AI knowledge.';
+          }
+          const fallbackRes = await generateWithModelFallback(ai, keySig, {
+            contents,
+            config: { systemInstruction: baseInstruction },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+          replyText = fallbackRes.text?.trim() || '';
+          return;
+        }
+
+        const webContext = liveResults
+          .map(
+            (r, idx) =>
+              `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nSnippet: ${r.snippet}` : ''}`
+          )
+          .join('\n\n');
+
+        try {
+          const synthRes = await generateWithModelFallback(ai, keySig, {
+            contents: [
+              ...formattedHistory,
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `User question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nLive web search results fetched right now (${todayIso}):\n${webContext}\n\nAnswer the user's question directly and clearly in ${safeLanguage} using these live search results.`,
+                  },
+                ],
+              },
+            ],
+            config: { systemInstruction: baseInstruction },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+          replyText = synthRes.text?.trim() || '';
+        } catch (synthErr: unknown) {
+          if (isQuotaError(synthErr)) {
+            searchFallbackNotice =
+              'AI synthesis rate limit reached; showing direct answers from live search results.';
+            replyText =
+              liveResults
+                .filter((r) => r.snippet)
+                .slice(0, 3)
+                .map((r) => `• ${r.title}: ${r.snippet}`)
+                .join('\n\n') || `Top search results for "${trimmedMsg}" are linked below.`;
+          } else {
+            throw synthErr;
+          }
+        }
+      };
+
+      if (matchedAtafApp) {
+        const atafOutcome = await executeAtafCommand(trimmedMsg, matchedAtafApp, fetchedPages);
+        atafActions.push(atafOutcome.actionRecord);
+        if (atafOutcome.siteContext && !seenUris.has(atafOutcome.siteContext.uri)) {
+          seenUris.add(atafOutcome.siteContext.uri);
+          sources.push({
+            title: atafOutcome.siteContext.title,
+            uri: atafOutcome.siteContext.uri,
+          });
+        }
+
+        const atafContextText = [
+          `User prompt: ${trimmedMsg}`,
+          `Connected ATAF website: ${matchedAtafApp.name} (${matchedAtafApp.url})`,
+          matchedAtafApp.userHandle ? `User handle: ${matchedAtafApp.userHandle}` : '',
+          matchedAtafApp.contacts.length > 0
+            ? `Saved contacts: ${matchedAtafApp.contacts.join(', ')}`
+            : '',
+          matchedAtafApp.statsText ? `Synced account stats/rank: ${matchedAtafApp.statsText}` : '',
+          atafOutcome.bridgeOutputText
+            ? `Live Bridge API response: ${atafOutcome.bridgeOutputText}`
+            : '',
+          atafOutcome.siteContext
+            ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
+            : '',
+          `Action executed by VEXEL: ${JSON.stringify(atafOutcome.actionRecord)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const atafRes = await generateWithModelFallback(ai, keySig, {
+          contents: [
+            ...formattedHistory,
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". If status is "queued_handoff", tell the user the message is prepared and they can click Open ${matchedAtafApp.name} below to send it (or add a Bridge URL in ATAF Connect). If status is "needs_sync", share any live website details and invite them to sync their handle/stats or Bridge URL in ATAF Connect.`,
+                },
+              ],
+            },
+          ],
+          config: { systemInstruction: baseInstruction },
+          useGoogleSearch: false,
+          thinkMode,
+        });
+        replyText = atafRes.text?.trim() || atafOutcome.actionRecord.summary;
+      } else if (route === 'research') {
+        const research = await performDeepResearch(ai, keySig, trimmedMsg, todayIso, thinkMode);
+        for (const item of research.sources) {
+          if (!seenUris.has(item.uri) && sources.length < 8) {
+            seenUris.add(item.uri);
+            sources.push(item);
+          }
+        }
+        const evidenceBlock =
+          research.evidence.length > 0
+            ? research.evidence
+                .map(
+                  (r, idx) =>
+                    `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nEvidence: ${r.snippet}` : ''}`
+                )
+                .join('\n\n')
+            : 'No external web articles matched; rely on verified core knowledge and note any uncertainty.';
+
+        const researchInstruction = `${baseInstruction} Research synthesis mode: Synthesize across the provided multi-angle sources and live Google Search grounding carefully. Cite sources inline using [1], [2], etc. where applicable, structure the answer with a crisp Executive Summary, Key Findings (use Markdown comparison tables when comparing options), and Nuances/Caveats. Never fabricate citations or figures.`;
+        const researchPromptContents = [
+          ...formattedHistory,
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Research question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nSearch angles explored: ${research.queries.join(' | ')}\n\nGathered reference sources (${todayIso}):\n${evidenceBlock}\n\nWrite a well-structured, cited research response in ${safeLanguage}.`,
+              },
+            ],
+          },
+        ];
+
+        let synthRes;
+        if (!isGoogleSearchCachedBlocked) {
+          try {
+            synthRes = await generateWithModelFallback(ai, keySig, {
+              contents: researchPromptContents,
+              config: { systemInstruction: researchInstruction },
+              useGoogleSearch: true,
+              thinkMode,
+            });
+            const rawChunks = synthRes.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+            for (const chunk of rawChunks) {
+              const uri = chunk?.web?.uri;
+              if (uri && !seenUris.has(uri) && sources.length < 8) {
+                seenUris.add(uri);
+                sources.push({ title: chunk.web?.title || uri, uri });
+              }
+            }
+          } catch (gsErr) {
+            if (isQuotaError(gsErr)) {
+              googleSearchQuotaCache = {
+                keySig,
+                blockedUntil: Date.now() + 30 * 60 * 1000,
+              };
+            }
+            synthRes = undefined;
+          }
+        }
+        if (!synthRes) {
+          synthRes = await generateWithModelFallback(ai, keySig, {
+            contents: researchPromptContents,
+            config: { systemInstruction: researchInstruction },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+        }
+        replyText = synthRes.text?.trim() || '';
+      } else if (route === 'search') {
+        await answerWithLiveSearch();
+        if (sources.length === 0 && !isGoogleSearchCachedBlocked) {
+          try {
+            const response = await generateWithModelFallback(ai, keySig, {
+              contents,
+              config: { systemInstruction: baseInstruction },
+              useGoogleSearch: true,
+            });
+            replyText = response.text?.trim() || replyText;
+            const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+            for (const chunk of rawChunks) {
+              const uri = chunk?.web?.uri;
+              if (uri && !seenUris.has(uri) && sources.length < 6) {
+                seenUris.add(uri);
+                sources.push({
+                  title: chunk.web?.title || uri,
+                  uri,
+                });
+              }
+            }
+          } catch (searchErr: unknown) {
+            if (isQuotaError(searchErr)) {
+              googleSearchQuotaCache = {
+                keySig,
+                blockedUntil: Date.now() + 30 * 60 * 1000,
+              };
+            }
+          }
+        }
+      } else if (route === 'smart_check') {
+        const smartInstruction = `${baseInstruction} Tool guidance: First check if you can easily and accurately answer this question from established knowledge. If yes, answer directly without calling search_web. If the question needs facts, comparisons, studies, or recent info, call search_web (even multiple times) and optionally fetch_webpage on a key URL before answering. Always call calculate for math.`;
+        replyText = await callModelWithTools(
+          contents,
+          [calculateToolDeclaration, searchWebToolDeclaration, fetchWebpageToolDeclaration],
+          smartInstruction
+        );
+      } else if (route === 'math') {
+        const mathInstruction = `${baseInstruction} You have an internal mathjs calculator tool ("calculate"). Always use the calculate tool to verify arithmetic, percentages, roots, powers, or unit conversions, then present the exact answer clearly in ${safeLanguage}. Never invent web sources.`;
+        try {
+          replyText = await callModelWithTools(contents, [calculateToolDeclaration], mathInstruction);
+        } catch (mathErr: unknown) {
+          if (directMath) {
+            replyText = `${directMath.expression} = ${directMath.value}`;
+          } else {
+            throw mathErr;
+          }
+        }
+      } else {
+        const directRes = await generateWithModelFallback(ai, keySig, {
+          contents,
+          config: { systemInstruction: baseInstruction },
+          useGoogleSearch: false,
+          thinkMode,
+        });
+        replyText = directRes.text?.trim() || '';
+      }
+
+      if (!replyText) {
+        if (directMath) {
+          replyText = `${directMath.expression} = ${directMath.value}`;
+        } else {
+          res.status(502).json({ error: 'VEXEL AI returned an empty response.' });
+          return;
+        }
+      }
+
+      const extracted = extractMoodTag(replyText);
+      const finalMood =
+        extracted.mood !== 'neutral'
+          ? extracted.mood
+          : inferMoodWhenNeeded(trimmedMsg, extracted.cleanText, mode);
+
+      res.json({
+        reply: extracted.cleanText,
+        mood: finalMood,
+        mode,
+        sources,
+        searchFallbackNotice,
+        atafActions,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to reach VEXEL AI.');
+      console.error('Chat API error:', msg);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
+    try {
+      const {
+        message,
+        history = [],
+        mode = 'adult',
+        personaName = 'Obsidian Volt',
+        userName = 'Player',
+        workTool,
+        language = 'English',
+        webSearch = true,
+        thinkMode: rawThinkMode = 'fast',
+        behavior,
+        expressionLevel = 'auto',
+        attachment,
+        atafApps,
+      } = req.body ?? {};
+      if (!message || typeof message !== 'string' || message.trim().length === 0) {
+        res.status(400).json({ error: 'Message is required.' });
+        return;
+      }
+
+      setSseHeaders(res);
+
+      const sendEvent = (payload: Record<string, unknown>) => {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const safeExpression =
+        expressionLevel === 'minimal' || expressionLevel === 'expressive' ? expressionLevel : 'auto';
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const todayIso = new Date().toLocaleDateString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+      const baseInstruction = `${buildSystemInstruction(
+        mode,
+        personaName,
+        userName,
+        workTool,
+        safeLanguage,
+        thinkMode,
+        behavior as BehaviorInput | undefined,
+        safeExpression
+      )} Today's date is ${todayIso}.`;
+
+      const formattedHistory = Array.isArray(history)
+        ? history
+            .slice(-10)
+            .filter((item) => item && typeof item.text === 'string' && (item.role === 'user' || item.role === 'model'))
+            .map((item) => ({
+              role: item.role as 'user' | 'model',
+              parts: [{ text: item.text }],
+            }))
+        : [];
+
+      const trimmedMsg = message.trim().slice(0, 4000);
+      const { text: attachmentBlock, hasAttachment } = formatAttachmentBlock(attachment);
+      const pastedUrls = extractUrlsFromText(trimmedMsg);
+      const fetchedPages = pastedUrls.length > 0 ? await fetchUrlsContext(pastedUrls) : [];
+      const sanitizedAtafApps = sanitizeAtafAppsInput(atafApps);
+      const matchedAtafApp = findMatchingAtafApp(trimmedMsg, sanitizedAtafApps);
+      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment, thinkMode);
+      const directMath = route === 'math' ? tryDirectMathCalculation(trimmedMsg) : null;
+
+      const urlContextBlock =
+        fetchedPages.length > 0
+          ? `\n\n[Fetched web page content]\n${fetchedPages
+              .map((p, idx) => `[Page ${idx + 1}: ${p.title} (${p.uri})]\n${p.snippet}`)
+              .join('\n\n')}`
+          : '';
+
+      const userPromptText = [
+        trimmedMsg,
+        directMath ? `\n\n[Internal calculator check: ${directMath.expression} = ${directMath.value}]` : '',
+        attachmentBlock,
+        urlContextBlock,
+      ].join('');
+
+      const contents: Array<Record<string, unknown>> = [
+        ...formattedHistory,
+        { role: 'user', parts: [{ text: userPromptText }] },
+      ];
+
+      const sources: Array<{ title: string; uri: string }> = [];
+      const seenUris = new Set<string>();
+      for (const page of fetchedPages) {
+        if (!seenUris.has(page.uri)) {
+          seenUris.add(page.uri);
+          sources.push({ title: page.title, uri: page.uri });
+        }
+      }
+      let searchFallbackNotice = '';
+
+      const emitter = createMoodStreamEmitter(sendEvent);
+
+      if (matchedAtafApp) {
+        sendEvent({ status: `Connecting to ${matchedAtafApp.name}...` });
+        const atafOutcome = await executeAtafCommand(trimmedMsg, matchedAtafApp, fetchedPages);
+        if (atafOutcome.siteContext && !seenUris.has(atafOutcome.siteContext.uri)) {
+          seenUris.add(atafOutcome.siteContext.uri);
+          sources.push({
+            title: atafOutcome.siteContext.title,
+            uri: atafOutcome.siteContext.uri,
+          });
+        }
+        sendEvent({ atafActions: [atafOutcome.actionRecord] });
+
+        const atafContextText = [
+          `User prompt: ${trimmedMsg}`,
+          `Connected ATAF website: ${matchedAtafApp.name} (${matchedAtafApp.url})`,
+          matchedAtafApp.userHandle ? `User handle: ${matchedAtafApp.userHandle}` : '',
+          matchedAtafApp.contacts.length > 0
+            ? `Saved contacts: ${matchedAtafApp.contacts.join(', ')}`
+            : '',
+          matchedAtafApp.statsText ? `Synced account stats/rank: ${matchedAtafApp.statsText}` : '',
+          atafOutcome.bridgeOutputText
+            ? `Live Bridge API response: ${atafOutcome.bridgeOutputText}`
+            : '',
+          atafOutcome.siteContext
+            ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
+            : '',
+          `Action executed by VEXEL: ${JSON.stringify(atafOutcome.actionRecord)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents: [
+            ...formattedHistory,
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". If status is "queued_handoff", tell the user the message is prepared and they can click Open ${matchedAtafApp.name} below to send it (or add a Bridge URL in ATAF Connect). If status is "needs_sync", share any live website details and invite them to sync their handle/stats or Bridge URL in ATAF Connect.`,
+                },
+              ],
+            },
+          ],
+          config: { systemInstruction: baseInstruction },
+          thinkMode,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({
+          done: true,
+          sources,
+          searchFallbackNotice: '',
+          mood: finalMood,
+          atafActions: [atafOutcome.actionRecord],
+        });
+        res.end();
+        return;
+      }
+
+      if (route === 'research') {
+        const research = await performDeepResearch(
+          ai,
+          keySig,
+          trimmedMsg,
+          todayIso,
+          thinkMode,
+          (status) => sendEvent({ status })
+        );
+        for (const item of research.sources) {
+          if (!seenUris.has(item.uri) && sources.length < 8) {
+            seenUris.add(item.uri);
+            sources.push(item);
+          }
+        }
+
+        const evidenceBlock =
+          research.evidence.length > 0
+            ? research.evidence
+                .map(
+                  (r, idx) =>
+                    `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nEvidence: ${r.snippet}` : ''}`
+                )
+                .join('\n\n')
+            : '';
+
+        if (research.evidence.length === 0 && fetchedPages.length === 0) {
+          searchFallbackNotice =
+            'Live web research returned limited results; answered using deep reasoning and core knowledge.';
+        }
+
+        sendEvent({
+          status:
+            research.evidence.length > 0
+              ? `Synthesizing ${research.evidence.length} verified sources...`
+              : 'Synthesizing deep research answer...',
+        });
+
+        const researchInstruction = `${baseInstruction} Research synthesis mode: Cross-verify across the gathered sources and live Google Search grounding, cite sources inline with [1], [2], etc. where applicable, lead with a clear Executive Summary, present Key Findings (using Markdown tables when comparing options), and highlight Caveats or open debates. Never fabricate citations or statistics.`;
+
+        const streamContents = evidenceBlock
+          ? [
+              ...formattedHistory,
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Research question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nSearch angles explored: ${research.queries.join(' | ')}\n\nGathered reference sources (${todayIso}):\n${evidenceBlock}\n\nWrite a thorough, cited research response in ${safeLanguage}.`,
+                  },
+                ],
+              },
+            ]
+          : contents;
+
+        const isGsBlocked =
+          googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
+
+        let stream;
+        if (!isGsBlocked) {
+          try {
+            stream = await generateStreamWithModelFallback(ai, keySig, {
+              contents: streamContents,
+              config: { systemInstruction: researchInstruction },
+              useGoogleSearch: true,
+              thinkMode,
+            });
+          } catch (gsErr) {
+            if (isQuotaError(gsErr)) {
+              googleSearchQuotaCache = {
+                keySig,
+                blockedUntil: Date.now() + 30 * 60 * 1000,
+              };
+            }
+            stream = undefined;
+          }
+        }
+        if (!stream) {
+          stream = await generateStreamWithModelFallback(ai, keySig, {
+            contents: streamContents,
+            config: { systemInstruction: researchInstruction },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+        }
+
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+          const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+          for (const gChunk of rawChunks) {
+            const uri = gChunk?.web?.uri;
+            if (uri && !seenUris.has(uri) && sources.length < 8) {
+              seenUris.add(uri);
+              sources.push({ title: gChunk.web?.title || uri, uri });
+            }
+          }
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+        res.end();
+        return;
+      }
+
+      if (route === 'search') {
+        sendEvent({ status: 'Searching live web sources...' });
+        const liveResults = await performLiveWebSearch(trimmedMsg, { maxResults: 5, wikiChars: 1800 });
+        for (const item of liveResults) {
+          if (!seenUris.has(item.uri) && sources.length < 6) {
+            seenUris.add(item.uri);
+            sources.push({ title: item.title, uri: item.uri });
+          }
+        }
+
+        const streamContents =
+          liveResults.length > 0
+            ? [
+                ...formattedHistory,
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: `User question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nLive web search results (${todayIso}):\n${liveResults
+                        .map(
+                          (r, idx) =>
+                            `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nSnippet: ${r.snippet}` : ''}`
+                        )
+                        .join('\n\n')}\n\nAnswer clearly in ${safeLanguage} using these results and cite with [1], [2] where helpful.`,
+                    },
+                  ],
+                },
+              ]
+            : contents;
+
+        if (liveResults.length === 0 && fetchedPages.length === 0) {
+          searchFallbackNotice =
+            'Live web search returned no results for that query; answered from VEXEL AI knowledge.';
+        }
+
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents: streamContents,
+          config: { systemInstruction: baseInstruction },
+          thinkMode,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+        res.end();
+        return;
+      }
+
+      if (route === 'direct') {
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents,
+          config: { systemInstruction: baseInstruction },
+          thinkMode,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
+        res.end();
+        return;
+      }
+
+      if (route === 'math' && directMath) {
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents,
+          config: {
+            systemInstruction: `${baseInstruction} Present the verified calculator result clearly and concisely in ${safeLanguage} without inventing sources.`,
+          },
+          thinkMode,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
+        res.end();
+        return;
+      }
+
+      const functionDecls =
+        route === 'smart_check'
+          ? [calculateToolDeclaration, searchWebToolDeclaration, fetchWebpageToolDeclaration]
+          : [calculateToolDeclaration];
+      const toolInstruction =
+        route === 'smart_check'
+          ? `${baseInstruction} Tool guidance: First check if you can easily answer this from established knowledge. If yes, answer directly without calling search_web. If you need facts, comparisons, studies, or recent details, call search_web (and optionally fetch_webpage on a useful URL) before synthesizing. Always call calculate for any math calculations.`
+          : `${baseInstruction} You have an internal mathjs calculator tool ("calculate"). Always use calculate for math and reply in ${safeLanguage}.`;
+
+      const convo = [...contents];
+      let finalReply = '';
+      for (let step = 0; step < 5; step++) {
+        const response = await generateWithModelFallback(ai, keySig, {
+          contents: convo,
+          config: {
+            systemInstruction: toolInstruction,
+            tools: [{ functionDeclarations: functionDecls }],
+          },
+          useGoogleSearch: false,
+          thinkMode,
+        });
+
+        const calls = response.functionCalls;
+        if (!calls || calls.length === 0) {
+          finalReply = response.text?.trim() || '';
+          break;
+        }
+
+        const modelContent = response.candidates?.[0]?.content;
+        if (!modelContent) {
+          finalReply = response.text?.trim() || '';
+          break;
+        }
+        convo.push(modelContent as Record<string, unknown>);
+
+        const responseParts: Array<Record<string, unknown>> = [];
+        for (const fc of calls) {
+          const args = (fc.args || {}) as Record<string, unknown>;
+          if (fc.name === 'calculate') {
+            sendEvent({ status: 'Running exact math check...' });
+            const expr = typeof args.expression === 'string' ? args.expression : '';
+            const evalOut = evaluateMathSafe(expr);
+            responseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: evalOut.ok ? { result: evalOut.value } : { error: evalOut.error },
+              },
+            });
+          } else if (fc.name === 'search_web') {
+            const query = typeof args.query === 'string' && args.query.trim() ? args.query : trimmedMsg;
+            sendEvent({ status: `Researching "${query.slice(0, 48)}"...` });
+            const liveResults = await performLiveWebSearch(query, { maxResults: 5, wikiChars: 2000 });
+            for (const item of liveResults) {
+              if (!seenUris.has(item.uri) && sources.length < 8) {
+                seenUris.add(item.uri);
+                sources.push({ title: item.title, uri: item.uri });
+              }
+            }
+            const summary =
+              liveResults.length > 0
+                ? liveResults
+                    .map((r, idx) => `[${idx + 1}] ${r.title}\nURL: ${r.uri}\nSnippet: ${r.snippet}`)
+                    .join('\n\n')
+                : 'No live web search results found.';
+            responseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: { results: summary },
+              },
+            });
+          } else if (fc.name === 'fetch_webpage') {
+            const url = typeof args.url === 'string' ? args.url.trim() : '';
+            sendEvent({ status: 'Reading full webpage content...' });
+            const page = url ? await fetchUrlReadableContext(url) : null;
+            if (page && !seenUris.has(page.uri) && sources.length < 8) {
+              seenUris.add(page.uri);
+              sources.push({ title: page.title, uri: page.uri });
+            }
+            responseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: page
+                  ? { title: page.title, url: page.uri, content: page.snippet }
+                  : { error: 'Page could not be fetched or is not publicly accessible.' },
+              },
+            });
+          }
+        }
+        if (responseParts.length === 0) {
+          finalReply = response.text?.trim() || '';
+          break;
+        }
+        convo.push({ role: 'user', parts: responseParts });
+      }
+
+      if (!finalReply) {
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents: convo,
+          config: { systemInstruction: toolInstruction },
+          thinkMode,
+        });
+        for await (const chunk of stream) {
+          if (chunk.text) {
+            emitter.push(chunk.text);
+          }
+        }
+      } else {
+        emitter.push(finalReply);
+      }
+
+      const finalMood = emitter.flush(trimmedMsg, mode);
+      sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+      res.end();
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to reach VEXEL AI.');
+      if (!res.headersSent) {
+        res.status(500).json({ error: msg });
+      } else {
+        res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        res.end();
+      }
+    }
+  });
+
+  app.post('/api/ai/code', async (req: Request, res: Response) => {
+    try {
+      const {
+        prompt,
+        targetLang = '',
+        fileCount,
+        task = 'generate',
+        mode = 'adult',
+        userName = 'Developer',
+        language = 'English',
+        thinkMode: rawThinkMode = 'fast',
+        behavior,
+      } = req.body ?? {};
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        res.status(400).json({ error: 'Code prompt is required.' });
+        return;
+      }
+
+      setSseHeaders(res);
+
+      const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const safeTargetLang =
+        typeof targetLang === 'string' ? targetLang.trim().slice(0, 80) : '';
+      const parsedFileCount =
+        typeof fileCount === 'number' && Number.isFinite(fileCount)
+          ? Math.min(12, Math.max(1, Math.round(fileCount)))
+          : typeof fileCount === 'string' && fileCount.trim() && !Number.isNaN(Number(fileCount))
+          ? Math.min(12, Math.max(1, Math.round(Number(fileCount))))
+          : null;
+
+      const taskInstruction =
+        task === 'fix'
+          ? 'Diagnose the root cause concisely, fix edge cases, and output the corrected code.'
+          : task === 'explain'
+          ? 'Refactor cleanly for readability, performance, and maintainability, then highlight the key improvements.'
+          : task === 'tests'
+          ? 'Write comprehensive unit tests covering happy paths, boundary conditions, and error cases.'
+          : 'Generate clean, complete, production-ready code with zero placeholder TODOs.';
+
+      const audienceRule =
+        mode === 'child'
+          ? 'User is in Kid Mode: keep code fun, safe, well-commented, and beginner-friendly.'
+          : 'Keep code idiomatic, type-safe where applicable, and ready to run.';
+
+      const langRule = safeTargetLang
+        ? `Requested language/stack: ${safeTargetLang}.`
+        : `Language/stack: follow whatever language or stack the user requested in the prompt, or choose the best fit if none was specified.`;
+
+      const fileCountRule = parsedFileCount
+        ? `File count: Generate exactly ${parsedFileCount} file${parsedFileCount > 1 ? 's' : ''}.`
+        : `File count: Follow whatever number of files the user asked for in their prompt, or use as many files (1 or more) as cleanly fits the solution.`;
+
+      const architectNote =
+        thinkMode === 'deep'
+          ? 'Think Long / Deep Architect mode: reason carefully through architecture, edge cases, modularity, and security before writing the code.'
+          : 'Quick mode: deliver clean, direct, runnable code fast.';
+      const behaviorNote = buildBehaviorDirective(behavior as BehaviorInput | undefined, mode);
+
+      const systemInstruction = [
+        `You are VEXEL Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        langRule,
+        fileCountRule,
+        taskInstruction,
+        audienceRule,
+        architectNote,
+        behaviorNote,
+        `Output format: For EVERY generated file, output a heading line formatted exactly as "### File: <filename.ext>" immediately followed by a fenced markdown code block (\`\`\`<lang> ... \`\`\`). After all file code blocks, write concise explanation notes in ${safeLanguage}.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const stream = await generateStreamWithModelFallback(ai, keySig, {
+        contents: prompt.trim().slice(0, 12000),
+        config: { systemInstruction },
+        thinkMode,
+      });
+
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          res.write(`data: ${JSON.stringify({ chunk: chunk.text })}\n\n`);
+        }
+      }
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to generate code.');
+      console.error('Code API error:', msg);
+      if (!res.headersSent) {
+        res.status(500).json({ error: msg });
+      } else {
+        res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        res.end();
+      }
+    }
+  });
+
+  app.post('/api/ai/roast', async (req: Request, res: Response) => {
+    try {
+      const {
+        target,
+        spice = 'playful',
+        mode = 'adult',
+        personaName = 'VEXEL',
+        context = '',
+        language = 'English',
+      } = req.body ?? {};
+      if (!target || typeof target !== 'string' || target.trim().length === 0) {
+        res.status(400).json({ error: 'Roast target is required.' });
+        return;
+      }
+
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const effectiveSpice = mode === 'child' ? 'kid-safe' : mode === 'work' ? 'work-banter' : spice;
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+
+      let toneGuide = '';
+      if (effectiveSpice === 'kid-safe') {
+        toneGuide = 'Write a 100% G-rated, goofy, wholesome, cartoon-silly kid-friendly roast (like jokes about socks, burnt toast, forgetting homework, or button-mashing in games). Zero profanity, zero meanness.';
+      } else if (effectiveSpice === 'work-banter') {
+        toneGuide = 'Write a clever, HR-safe corporate/office banter roast (about endless meetings, reply-all emails, coffee addiction, or "quick 5-minute syncs"). Sharp and funny, totally workplace-safe.';
+      } else if (effectiveSpice === 'savage') {
+        toneGuide = 'Write a bold, razor-sharp comedy-roast-battle zinger (PG-13/R comedy club wit, clever wordplay, brutal comedic timing, no hate speech or slurs).';
+      } else {
+        toneGuide = 'Write a witty, playful friendly burn that makes the room laugh without crossing into cruelty.';
+      }
+
+      const prompt = [
+        `Target to roast: "${target.trim().slice(0, 80)}"`,
+        context ? `Extra context: "${String(context).trim().slice(0, 200)}"` : '',
+        `Persona voice: ${personaName}`,
+        `Language: Write both "headline" and "roast" strictly in ${safeLanguage}.`,
+        toneGuide,
+        `Return JSON with "roast" (2-3 punchy sentences max) and "headline" (short 3-5 word comedic title).`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await generateWithModelFallback(ai, keySig, {
+        contents: prompt,
+        config: {
+          systemInstruction: `You are VEXEL AI by ATAF, a comedy roast writer. Always respond in ${safeLanguage}.`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              headline: { type: Type.STRING, description: 'Short 3-5 word roast title' },
+              roast: { type: Type.STRING, description: 'The roast text (2-3 sentences max)' },
+            },
+            required: ['headline', 'roast'],
+          },
+        },
+      });
+
+      const raw = (response.text?.trim() || '{}')
+        .replace(/^```json\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(raw) as { headline?: string; roast?: string };
+      if (!parsed.roast) {
+        res.status(502).json({ error: 'VEXEL AI could not generate a roast.' });
+        return;
+      }
+
+      res.json({
+        headline: parsed.headline || 'VEXEL Roast',
+        roast: parsed.roast,
+        effectiveSpice,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to generate roast.');
+      console.error('Roast API error:', msg);
+      res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/game-banter', async (req: Request, res: Response) => {
+    try {
+      const {
+        gameType,
+        level,
+        event,
+        boardSummary = '',
+        mode = 'adult',
+        personaName = 'VEXEL',
+        language = 'English',
+      } = req.body ?? {};
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const tone =
+        mode === 'child'
+          ? `Playful, upbeat, kid-friendly cheering and silly teasing as ${personaName}. Write the 1 short sentence strictly in ${safeLanguage}.`
+          : `Confident, witty arcade-rival banter from VEXEL AI (${level} difficulty). Write the 1 short crisp sentence strictly in ${safeLanguage}.`;
+
+      const response = await generateWithModelFallback(ai, keySig, {
+        contents: `Game: ${gameType}, Difficulty: ${level}, Event: ${event}. ${boardSummary ? `State: ${boardSummary}` : ''} Give a 1-sentence reaction in ${safeLanguage}.`,
+        config: {
+          systemInstruction: tone,
+        },
+      });
+
+      res.json({ line: response.text?.trim() || 'Your move!' });
+    } catch {
+      res.json({ line: 'Interesting move — your turn!' });
+    }
+  });
+
+  app.post('/api/ataf/probe', async (req: Request, res: Response) => {
+    try {
+      const { url, bridgeUrl } = req.body ?? {};
+      const rawUrl = typeof url === 'string' ? url.trim().slice(0, 300) : '';
+      if (!rawUrl) {
+        res.status(400).json({ error: 'Website URL is required.' });
+        return;
+      }
+
+      const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      const safeUrl = await isSafePublicUrl(normalizedUrl);
+      if (!safeUrl) {
+        res.status(400).json({ error: 'Please provide a valid public https:// or http:// website URL.' });
+        return;
+      }
+
+      const rawBridge = typeof bridgeUrl === 'string' ? bridgeUrl.trim().slice(0, 300) : '';
+      let safeBridge: URL | null = null;
+      if (rawBridge) {
+        const normalizedBridge = /^https?:\/\//i.test(rawBridge) ? rawBridge : `https://${rawBridge}`;
+        safeBridge = await isSafePublicUrl(normalizedBridge);
+        if (!safeBridge) {
+          res.status(400).json({ error: 'Bridge URL must be a valid public https:// or http:// endpoint.' });
+          return;
+        }
+      }
+
+      const [site, bridgePing] = await Promise.all([
+        fetchUrlReadableContext(safeUrl.toString()),
+        safeBridge
+          ? callAtafBridgeSafe(safeBridge.toString(), {
+              source: 'vexel-ai',
+              action: 'ping',
+            })
+          : Promise.resolve(null),
+      ]);
+
+      res.json({
+        ok: Boolean(site),
+        site: site
+          ? {
+              title: site.title,
+              uri: site.uri,
+              snippet: site.snippet,
+            }
+          : null,
+        bridge: safeBridge
+          ? {
+              configured: true,
+              reachable: Boolean(bridgePing?.ok),
+              preview: bridgePing?.rawText?.slice(0, 300) || '',
+            }
+          : { configured: false, reachable: false, preview: '' },
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to probe website.');
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  return app;
+}

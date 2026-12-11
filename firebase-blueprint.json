@@ -1,0 +1,636 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with dual-account slot, age check, active mode, and theme selection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Primary display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Account email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "birthDate": {
+          "type": "string",
+          "description": "Date of birth in YYYY-MM-DD format for 18+ age check.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "accountMode": {
+          "type": "string",
+          "enum": ["child", "adult", "work"],
+          "description": "Active workspace mode."
+        },
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$",
+          "description": "Selected theme identifier."
+        },
+        "familyId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked family group ID."
+        },
+        "graduatedToAdult": {
+          "type": "boolean",
+          "description": "Whether the user has automatically transitioned at age 18."
+        },
+        "linkedAccountName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Second account slot display name."
+        },
+        "linkedAccountEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Second account slot email."
+        },
+        "linkedAccountBirthDate": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Second account slot birth date."
+        },
+        "linkedAccountMode": {
+          "type": "string",
+          "enum": ["child", "adult", "work"],
+          "description": "Second account slot mode."
+        },
+        "linkedAccountThemeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$",
+          "description": "Second account slot theme."
+        },
+        "activeSlot": {
+          "type": "integer",
+          "description": "Currently active account slot (1 or 2)."
+        },
+        "gamesWon": {
+          "type": "integer",
+          "description": "Total games won against VEXEL AI."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total games played against VEXEL AI."
+        },
+        "roastsGenerated": {
+          "type": "integer",
+          "description": "Total roasts generated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "birthDate",
+        "accountMode",
+        "themeId",
+        "familyId",
+        "graduatedToAdult",
+        "linkedAccountName",
+        "linkedAccountEmail",
+        "linkedAccountBirthDate",
+        "linkedAccountMode",
+        "linkedAccountThemeId",
+        "activeSlot",
+        "gamesWon",
+        "gamesPlayed",
+        "roastsGenerated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyGroup": {
+      "title": "FamilyGroup",
+      "description": "Parent-managed safety group for controlling child accounts and modes.",
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "parentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "parentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "familyId",
+        "name",
+        "parentUid",
+        "parentName",
+        "inviteCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Child account inside a family group with parental safety controls.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "familyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "parentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "childUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["child", "adult"]
+        },
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "forceChildMode": {
+          "type": "boolean"
+        },
+        "roastsAllowed": {
+          "type": "string",
+          "enum": ["off", "kid-safe"]
+        },
+        "dailyLimitMinutes": {
+          "type": "integer"
+        },
+        "minutesUsedToday": {
+          "type": "integer"
+        },
+        "allowTicTacToe": {
+          "type": "boolean"
+        },
+        "allowChess": {
+          "type": "boolean"
+        },
+        "allowConnectFour": {
+          "type": "boolean"
+        },
+        "workModeBlocked": {
+          "type": "boolean"
+        },
+        "graduatedAt18": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "memberId",
+        "familyId",
+        "parentUid",
+        "childUid",
+        "displayName",
+        "birthDate",
+        "mode",
+        "themeId",
+        "forceChildMode",
+        "roastsAllowed",
+        "dailyLimitMinutes",
+        "minutesUsedToday",
+        "allowTicTacToe",
+        "allowChess",
+        "allowConnectFour",
+        "workModeBlocked",
+        "graduatedAt18",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedRoast": {
+      "title": "SavedRoast",
+      "description": "AI-generated roast saved by the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "spice": {
+          "type": "string",
+          "enum": ["kid-safe", "playful", "savage", "work-banter"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "target", "spice", "text", "createdAt"]
+    },
+    "GameMatch": {
+      "title": "GameMatch",
+      "description": "Completed match record against VEXEL AI.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameType": {
+          "type": "string",
+          "enum": ["tictactoe", "chess", "connect4"]
+        },
+        "level": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"]
+        },
+        "result": {
+          "type": "string",
+          "enum": ["win", "loss", "draw"]
+        },
+        "movesCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "gameType", "level", "result", "movesCount", "createdAt"]
+    },
+    "SavedChat": {
+      "title": "SavedChat",
+      "description": "Saved conversation metadata owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["child", "adult", "work"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "title", "mode", "createdAt", "updatedAt"]
+    },
+    "SavedChatMessage": {
+      "title": "SavedChatMessage",
+      "description": "Single saved message inside a user's saved chat thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "chatId", "ownerUid", "role", "text", "timestamp", "createdAt"]
+    },
+    "ConnectedApp": {
+      "title": "ConnectedApp",
+      "description": "User-linked ATAF or external website integration with handle, contacts, stats, and optional HTTPS bridge.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "enum": ["chat", "game", "typing", "custom"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "userHandle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "contacts": {
+          "type": "array",
+          "description": "Saved contact names or handles (up to 25)."
+        },
+        "statsText": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "bridgeUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "connected": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "name",
+        "url",
+        "category",
+        "description",
+        "userHandle",
+        "contacts",
+        "statsText",
+        "bridgeUrl",
+        "connected",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppAction": {
+      "title": "AppAction",
+      "description": "Cross-site ATAF command or message action triggered from VEXEL AI.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["send_message", "check_rank", "check_stats", "open_link"]
+        },
+        "recipient": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent_live", "queued_handoff", "synced_read", "needs_sync"]
+        },
+        "launchUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "appId",
+        "ownerUid",
+        "appName",
+        "actionType",
+        "recipient",
+        "payload",
+        "status",
+        "launchUrl",
+        "summary",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, dual-account settings, mode, and stats."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/FamilyGroup" },
+      "description": "Parent-owned family safety group."
+    },
+    "/families/{familyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Child member records and parental controls inside a family group."
+    },
+    "/users/{userId}/roasts/{roastId}": {
+      "schema": { "$ref": "#/entities/SavedRoast" },
+      "description": "User-owned saved roasts."
+    },
+    "/users/{userId}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/GameMatch" },
+      "description": "User-owned game match history."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/SavedChat" },
+      "description": "User-owned saved chat threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SavedChatMessage" },
+      "description": "Messages stored inside a saved chat thread."
+    },
+    "/users/{userId}/connectedApps/{appId}": {
+      "schema": { "$ref": "#/entities/ConnectedApp" },
+      "description": "User-owned connected ATAF and external website profiles."
+    },
+    "/users/{userId}/appActions/{actionId}": {
+      "schema": { "$ref": "#/entities/AppAction" },
+      "description": "User-owned history of cross-site ATAF actions and messages."
+    }
+  }
+}

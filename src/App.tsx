@@ -1,0 +1,1257 @@
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  Bell,
+  ArrowRightLeft,
+  Palette,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  Languages,
+  Lock,
+  Settings,
+} from 'lucide-react';
+import {
+  auth,
+  testConnection,
+  loadUserProfile,
+  createUserProfile,
+  saveUserProfileUpdates,
+  incrementUserStat,
+  loadSavedRoasts,
+  saveRoastToFirestore,
+  deleteSavedRoast,
+  loadGameMatches,
+  recordGameMatch,
+  loadParentFamilies,
+  createFamilyGroup,
+  subscribeFamilyMembers,
+  addMemberToFamily,
+  updateFamilyMemberControls,
+  removeFamilyMember,
+  loadConnectedApps,
+  saveConnectedAppToFirestore,
+  deleteConnectedAppFromFirestore,
+  loadAppActions,
+  saveAppActionToFirestore,
+} from './firebase';
+import {
+  calculateAge,
+  getDefaultBirthDateForAge,
+  getDefaultThemeForMode,
+  getThemeById,
+} from './themes';
+import { LANGUAGE_OPTIONS, getLanguageOption, getTranslations } from './i18n';
+import {
+  AccountMode,
+  AppLanguage,
+  AppSection,
+  AppSettings,
+  AtafActionRecord,
+  ConnectedAtafApp,
+  FamilyGroup,
+  FamilyMember,
+  GameMatch,
+  SavedRoast,
+  ThemeDefinition,
+  UserProfile,
+} from './types';
+import { loadAppSettings, saveAppSettings } from './settings';
+import {
+  getDefaultAtafApps,
+  loadLocalAppActions,
+  loadLocalConnectedApps,
+  saveLocalAppActions,
+  saveLocalConnectedApps,
+} from './atafApps';
+import { AtafBrandMark, MascotAvatar, VexelThunderboltLogo } from './components/Branding';
+import { AuthModal } from './components/AuthModal';
+import { SettingsModal } from './components/SettingsModal';
+import { ChatPanel } from './components/ChatPanel';
+import { CodeStudio } from './components/CodeStudio';
+import { RoastStudio } from './components/RoastStudio';
+import { GamesArena } from './components/GamesArena';
+import { FamilySafetyHub } from './components/FamilySafetyHub';
+import { WorkWorkspace } from './components/WorkWorkspace';
+import { ThemeGallery } from './components/ThemeGallery';
+import { GuestFeaturePreview } from './components/GuestFeaturePreview';
+import { ConnectedAppsHub } from './components/ConnectedAppsHub';
+
+const LOCAL_PROFILE_KEY = 'vexel_ai_profile_v1';
+const LOCAL_ROASTS_KEY = 'vexel_ai_roasts_v1';
+const LOCAL_GAMES_KEY = 'vexel_ai_games_v1';
+const LOCAL_LANG_KEY = 'vexel_ai_language_v1';
+
+const GUEST_LOCKED_SECTIONS: ReadonlyArray<AppSection> = [
+  'code',
+  'roasts',
+  'games',
+  'work',
+  'family',
+];
+
+function createGuestProfile(): UserProfile {
+  return {
+    uid: 'guest',
+    displayName: 'Guest',
+    email: '',
+    birthDate: getDefaultBirthDateForAge(22),
+    accountMode: 'adult',
+    themeId: 'obsidian-volt',
+    familyId: '',
+    graduatedToAdult: true,
+    linkedAccountName: '',
+    linkedAccountEmail: '',
+    linkedAccountBirthDate: '',
+    linkedAccountMode: 'child',
+    linkedAccountThemeId: 'ai-bunny',
+    activeSlot: 1,
+    gamesWon: 0,
+    gamesPlayed: 0,
+    roastsGenerated: 0,
+  };
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_PROFILE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as UserProfile;
+        // Never restore legacy fake pre-signed-in profiles as signed-in accounts
+        if (parsed.uid === 'guest') {
+          return {
+            ...createGuestProfile(),
+            accountMode: parsed.accountMode === 'child' ? 'child' : 'adult',
+            themeId: parsed.themeId || 'obsidian-volt',
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return createGuestProfile();
+  });
+
+  const isSignedIn = Boolean(firebaseUser);
+  const storageKey = firebaseUser?.uid || 'guest';
+
+  const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings(storageKey));
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [clearChatsNonce, setClearChatsNonce] = useState(0);
+  const [clearCodeNonce, setClearCodeNonce] = useState(0);
+
+  const [section, setSection] = useState<AppSection>('chat');
+  const [language, setLanguage] = useState<AppLanguage>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_LANG_KEY) as AppLanguage | null;
+      if (saved && LANGUAGE_OPTIONS.some((l) => l.code === saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'en';
+  });
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [childPromptBanner, setChildPromptBanner] = useState(false);
+  const [graduationNotice, setGraduationNotice] = useState<string | null>(null);
+
+  const [savedRoasts, setSavedRoasts] = useState<SavedRoast[]>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_ROASTS_KEY);
+      return raw ? (JSON.parse(raw) as SavedRoast[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [recentMatches, setRecentMatches] = useState<GameMatch[]>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_GAMES_KEY);
+      return raw ? (JSON.parse(raw) as GameMatch[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [familyGroup, setFamilyGroup] = useState<FamilyGroup | null>(null);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
+  const [previewChildId, setPreviewChildId] = useState<string | null>(null);
+  const [connectedApps, setConnectedApps] = useState<ConnectedAtafApp[]>(() =>
+    loadLocalConnectedApps(storageKey)
+  );
+  const [appActions, setAppActions] = useState<AtafActionRecord[]>(() =>
+    loadLocalAppActions(storageKey)
+  );
+  const [pendingAtafPrompt, setPendingAtafPrompt] = useState<{ id: number; prompt: string } | null>(
+    null
+  );
+
+  const activeChildMember = useMemo(() => {
+    if (previewChildId) {
+      return familyMembers.find((m) => m.memberId === previewChildId) ?? null;
+    }
+    if (firebaseUser) {
+      return familyMembers.find((m) => m.childUid && m.childUid === firebaseUser.uid) ?? null;
+    }
+    return null;
+  }, [previewChildId, familyMembers, firebaseUser]);
+
+  // Resolve active account slot or previewed child profile
+  const activeState = useMemo(() => {
+    if (activeChildMember) {
+      const age = calculateAge(activeChildMember.birthDate);
+      const isMemberAdult = age >= 18 && !activeChildMember.forceChildMode;
+      const memberTheme = getThemeById(activeChildMember.themeId);
+      const mode: AccountMode = isMemberAdult
+        ? !activeChildMember.workModeBlocked && memberTheme.category === 'work'
+          ? 'work'
+          : activeChildMember.mode
+        : 'child';
+      return {
+        name: activeChildMember.displayName,
+        birthDate: activeChildMember.birthDate,
+        age,
+        mode,
+        themeId: activeChildMember.themeId,
+        isAdult: isMemberAdult,
+      };
+    }
+
+    if (profile.activeSlot === 2 && profile.linkedAccountName) {
+      const bday = profile.linkedAccountBirthDate || getDefaultBirthDateForAge(10);
+      const age = calculateAge(bday);
+      const mode: AccountMode = age < 18 ? 'child' : profile.linkedAccountMode || 'adult';
+      return {
+        name: profile.linkedAccountName,
+        birthDate: bday,
+        age,
+        mode,
+        themeId: profile.linkedAccountThemeId || getDefaultThemeForMode(mode),
+        isAdult: age >= 18,
+      };
+    }
+
+    const age = calculateAge(profile.birthDate);
+    const mode: AccountMode = age < 18 ? 'child' : profile.accountMode;
+    return {
+      name: profile.displayName,
+      birthDate: profile.birthDate,
+      age,
+      mode,
+      themeId: profile.themeId,
+      isAdult: age >= 18,
+    };
+  }, [activeChildMember, profile]);
+
+  const activeTheme: ThemeDefinition = useMemo(
+    () => getThemeById(activeState.themeId),
+    [activeState.themeId]
+  );
+
+  const langOpt = useMemo(() => getLanguageOption(language), [language]);
+  const t = useMemo(() => getTranslations(language), [language]);
+
+  // Sync Tailwind dark class, reduce-motion class & language attributes on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', activeTheme.isDark);
+    document.documentElement.classList.toggle('vexel-reduce-motion', settings.reduceMotion);
+    document.documentElement.lang = langOpt.code;
+    document.documentElement.dir = langOpt.dir || 'ltr';
+  }, [activeTheme.isDark, settings.reduceMotion, langOpt]);
+
+  useEffect(() => {
+    setSettings(loadAppSettings(storageKey));
+    setConnectedApps(loadLocalConnectedApps(storageKey));
+    setAppActions(loadLocalAppActions(storageKey));
+  }, [storageKey]);
+
+  const handleUpdateSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      saveAppSettings(storageKey, next);
+    },
+    [storageKey]
+  );
+
+  const handleClearSavedChats = useCallback(() => {
+    try {
+      localStorage.removeItem(`vexel_ai_chats_v1_${storageKey}`);
+    } catch {
+      // ignore
+    }
+    setClearChatsNonce((n) => n + 1);
+  }, [storageKey]);
+
+  const handleClearCodeHistory = useCallback(() => {
+    try {
+      localStorage.removeItem('vexel_ai_code_history_v1');
+    } catch {
+      // ignore
+    }
+    setClearCodeNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_LANG_KEY, language);
+    } catch {
+      // ignore
+    }
+  }, [language]);
+
+  // Persist local cache
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_ROASTS_KEY, JSON.stringify(savedRoasts.slice(0, 25)));
+    } catch {
+      // ignore
+    }
+  }, [savedRoasts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_GAMES_KEY, JSON.stringify(recentMatches.slice(0, 30)));
+    } catch {
+      // ignore
+    }
+  }, [recentMatches]);
+
+  // Startup Firestore connection check & auth listener
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setFamilyGroup(null);
+        setFamilyMembers([]);
+        setPreviewChildId(null);
+        setProfile((prev) =>
+          prev.uid === 'guest'
+            ? prev
+            : createGuestProfile()
+        );
+        setSection((prev) => (GUEST_LOCKED_SECTIONS.includes(prev) ? 'chat' : prev));
+        return;
+      }
+
+      if (!user.emailVerified) {
+        return;
+      }
+
+      try {
+        const existing = await loadUserProfile(user.uid);
+        if (existing) {
+          // Check automatic age-18 graduation on load
+          const age = calculateAge(existing.birthDate);
+          if (age >= 18 && existing.accountMode === 'child' && !existing.graduatedToAdult) {
+            const upgraded: UserProfile = {
+              ...existing,
+              accountMode: 'adult',
+              themeId: 'obsidian-volt',
+              graduatedToAdult: true,
+            };
+            await saveUserProfileUpdates(user.uid, {
+              accountMode: 'adult',
+              themeId: 'obsidian-volt',
+              graduatedToAdult: true,
+            });
+            setProfile(upgraded);
+            setGraduationNotice('Happy 18th! VEXEL automatically upgraded your account to Adult Mode.');
+          } else {
+            setProfile(existing);
+          }
+        } else {
+          const fresh: UserProfile = {
+            ...createGuestProfile(),
+            uid: user.uid,
+            displayName: user.displayName || user.email?.split('@')[0] || 'VEXEL User',
+            email: user.email || 'user@vexel.ai',
+          };
+          await createUserProfile(fresh);
+          setProfile(fresh);
+        }
+
+        const [roasts, matches, families, cloudApps, cloudActions] = await Promise.all([
+          loadSavedRoasts(user.uid),
+          loadGameMatches(user.uid),
+          loadParentFamilies(user.uid),
+          loadConnectedApps(user.uid),
+          loadAppActions(user.uid),
+        ]);
+        if (roasts.length > 0) setSavedRoasts(roasts);
+        if (matches.length > 0) setRecentMatches(matches);
+        if (families.length > 0) setFamilyGroup(families[0]);
+        if (cloudApps.length > 0) {
+          const defaults = getDefaultAtafApps(user.uid);
+          const mergedMap = new Map<string, ConnectedAtafApp>();
+          for (const d of defaults) mergedMap.set(d.id, d);
+          for (const c of cloudApps) {
+            mergedMap.set(c.id, {
+              ...c,
+              ownerUid: user.uid,
+              isBuiltIn: defaults.some((d) => d.id === c.id),
+            });
+          }
+          const merged = Array.from(mergedMap.values());
+          setConnectedApps(merged);
+          saveLocalConnectedApps(user.uid, merged);
+        }
+        if (cloudActions.length > 0) {
+          setAppActions(cloudActions);
+          saveLocalAppActions(user.uid, cloudActions);
+        }
+      } catch (err) {
+        console.error('Bootstrap error:', err);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Subscribe to family members when familyGroup is active and verified
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || !familyGroup?.familyId) return;
+    const unsub = subscribeFamilyMembers(
+      familyGroup.familyId,
+      (members) => setFamilyMembers(members),
+      (err) => console.error('Family members subscription error:', err)
+    );
+    return unsub;
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, familyGroup?.familyId]);
+
+  const updateProfileBoth = useCallback(
+    async (next: UserProfile) => {
+      setProfile(next);
+      if (firebaseUser?.emailVerified) {
+        await saveUserProfileUpdates(firebaseUser.uid, next);
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleModeSwitch = async (targetMode: AccountMode) => {
+    if (!isSignedIn && targetMode === 'work') {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (activeChildMember?.forceChildMode && targetMode !== 'child') {
+      setChildPromptBanner(true);
+      return;
+    }
+    if (targetMode === 'work' && activeChildMember?.workModeBlocked) {
+      setChildPromptBanner(true);
+      return;
+    }
+    if (!activeState.isAdult && targetMode !== 'child') {
+      setChildPromptBanner(true);
+      return;
+    }
+
+    const nextThemeId =
+      targetMode === 'child'
+        ? activeTheme.category === 'child'
+          ? activeTheme.id
+          : 'ai-bunny'
+        : targetMode === 'work'
+        ? 'executive-slate'
+        : activeTheme.category === 'adult'
+        ? activeTheme.id
+        : 'obsidian-volt';
+
+    if (activeChildMember) {
+      const memberDbMode: 'child' | 'adult' = targetMode === 'child' ? 'child' : 'adult';
+      if (firebaseUser?.emailVerified && familyGroup) {
+        await updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
+          mode: memberDbMode,
+          themeId: nextThemeId,
+        });
+      } else {
+        setFamilyMembers((prev) =>
+          prev.map((m) =>
+            m.memberId === activeChildMember.memberId
+              ? { ...m, mode: memberDbMode, themeId: nextThemeId }
+              : m
+          )
+        );
+      }
+    } else if (profile.activeSlot === 2 && profile.linkedAccountName) {
+      await updateProfileBoth({
+        ...profile,
+        linkedAccountMode: targetMode,
+        linkedAccountThemeId: nextThemeId,
+      });
+    } else {
+      await updateProfileBoth({
+        ...profile,
+        accountMode: targetMode,
+        themeId: nextThemeId,
+      });
+    }
+
+    if (targetMode === 'work') {
+      setSection('work');
+    } else if (section === 'work') {
+      setSection('chat');
+    }
+  };
+
+  const handleThemeSelect = async (selected: ThemeDefinition) => {
+    if (activeState.age < 18 && selected.category !== 'child') {
+      setChildPromptBanner(true);
+      return;
+    }
+
+    if (activeChildMember) {
+      if (selected.category === 'work' && activeChildMember.workModeBlocked) {
+        setChildPromptBanner(true);
+        return;
+      }
+      if (firebaseUser?.emailVerified && familyGroup) {
+        await updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
+          themeId: selected.id,
+        });
+      } else {
+        setFamilyMembers((prev) =>
+          prev.map((m) =>
+            m.memberId === activeChildMember.memberId ? { ...m, themeId: selected.id } : m
+          )
+        );
+      }
+      return;
+    }
+
+    const nextMode: AccountMode =
+      selected.category === 'child'
+        ? 'child'
+        : selected.category === 'work'
+        ? 'work'
+        : 'adult';
+
+    if (profile.activeSlot === 2 && profile.linkedAccountName) {
+      await updateProfileBoth({
+        ...profile,
+        linkedAccountMode: nextMode,
+        linkedAccountThemeId: selected.id,
+      });
+    } else {
+      await updateProfileBoth({
+        ...profile,
+        accountMode: nextMode,
+        themeId: selected.id,
+      });
+    }
+  };
+
+  const handleSimulateTurn18 = async () => {
+    const eighteenBirthDate = getDefaultBirthDateForAge(18);
+    if (activeChildMember) {
+      if (firebaseUser?.emailVerified && familyGroup) {
+        await updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
+          birthDate: eighteenBirthDate,
+          mode: 'adult',
+          themeId: 'obsidian-volt',
+          forceChildMode: false,
+          graduatedAt18: true,
+        });
+      } else {
+        setFamilyMembers((prev) =>
+          prev.map((m) =>
+            m.memberId === activeChildMember.memberId
+              ? {
+                  ...m,
+                  birthDate: eighteenBirthDate,
+                  mode: 'adult',
+                  themeId: 'obsidian-volt',
+                  forceChildMode: false,
+                  graduatedAt18: true,
+                }
+              : m
+          )
+        );
+      }
+      setGraduationNotice(
+        `${activeChildMember.displayName} turned 18! Theme automatically switched to Obsidian Volt (Adult Mode).`
+      );
+      return;
+    }
+
+    if (profile.activeSlot === 2 && profile.linkedAccountName) {
+      await updateProfileBoth({
+        ...profile,
+        linkedAccountBirthDate: eighteenBirthDate,
+        linkedAccountMode: 'adult',
+        linkedAccountThemeId: 'obsidian-volt',
+      });
+    } else {
+      await updateProfileBoth({
+        ...profile,
+        birthDate: eighteenBirthDate,
+        accountMode: 'adult',
+        themeId: 'obsidian-volt',
+        graduatedToAdult: true,
+      });
+    }
+    setGraduationNotice('Age check passed (18+)! Theme automatically upgraded from Kid Mode to Adult Mode.');
+  };
+
+  const handleSaveRoast = async (roast: Omit<SavedRoast, 'id' | 'ownerUid' | 'createdAt'>) => {
+    if (firebaseUser?.emailVerified) {
+      const saved = await saveRoastToFirestore(firebaseUser.uid, roast);
+      await incrementUserStat(firebaseUser.uid, 'roastsGenerated');
+      setSavedRoasts((prev) => [saved, ...prev]);
+    } else {
+      const local: SavedRoast = {
+        id: `local_r_${Date.now()}`,
+        ownerUid: profile.uid,
+        ...roast,
+      };
+      setSavedRoasts((prev) => [local, ...prev]);
+    }
+  };
+
+  const handleDeleteRoast = async (id: string) => {
+    setSavedRoasts((prev) => prev.filter((r) => r.id !== id));
+    if (firebaseUser?.emailVerified && !id.startsWith('local_')) {
+      await deleteSavedRoast(firebaseUser.uid, id);
+    }
+  };
+
+  const handleRecordMatch = async (match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>) => {
+    const localMatch: GameMatch = {
+      id: `match_${Date.now()}`,
+      ownerUid: profile.uid,
+      ...match,
+    };
+    setRecentMatches((prev) => [localMatch, ...prev]);
+    if (firebaseUser?.emailVerified) {
+      await recordGameMatch(firebaseUser.uid, match);
+      await incrementUserStat(firebaseUser.uid, 'gamesPlayed');
+      if (match.result === 'win') {
+        await incrementUserStat(firebaseUser.uid, 'gamesWon');
+      }
+    }
+  };
+
+  const handleLogMinutes = (mins: number) => {
+    if (!activeChildMember) return;
+    const nextMins = Math.min(1440, activeChildMember.minutesUsedToday + mins);
+    if (firebaseUser?.emailVerified && familyGroup) {
+      void updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
+        minutesUsedToday: nextMins,
+      });
+    } else {
+      setFamilyMembers((prev) =>
+        prev.map((m) =>
+          m.memberId === activeChildMember.memberId ? { ...m, minutesUsedToday: nextMins } : m
+        )
+      );
+    }
+  };
+
+  const handleCreateFamily = async (name: string) => {
+    if (firebaseUser?.emailVerified) {
+      const created = await createFamilyGroup(firebaseUser.uid, profile.displayName, name);
+      setFamilyGroup(created);
+      await updateProfileBoth({ ...profile, familyId: created.familyId });
+    } else {
+      setFamilyGroup({
+        familyId: `local_fam_${Date.now()}`,
+        name,
+        parentUid: profile.uid,
+        parentName: profile.displayName,
+        inviteCode: Math.random().toString(36).substring(2, 8).toUpperCase(),
+      });
+    }
+  };
+
+  const handleAddChild = async (input: {
+    displayName: string;
+    birthDate: string;
+    themeId: string;
+    memberType: 'child' | 'adult';
+    childUid?: string;
+    dailyLimitMinutes: number;
+  }) => {
+    if (!familyGroup) return;
+    const isAdultMember = input.memberType === 'adult';
+    if (firebaseUser?.emailVerified) {
+      await addMemberToFamily(familyGroup.familyId, firebaseUser.uid, input);
+    } else {
+      const member: FamilyMember = {
+        memberId: `${isAdultMember ? 'adult' : 'kid'}_${Date.now()}`,
+        familyId: familyGroup.familyId,
+        parentUid: profile.uid,
+        childUid: input.childUid || '',
+        displayName: input.displayName,
+        birthDate: input.birthDate,
+        mode: isAdultMember ? 'adult' : 'child',
+        themeId: input.themeId,
+        forceChildMode: !isAdultMember,
+        roastsAllowed: 'kid-safe',
+        dailyLimitMinutes: input.dailyLimitMinutes,
+        minutesUsedToday: 0,
+        allowTicTacToe: true,
+        allowChess: true,
+        allowConnectFour: true,
+        workModeBlocked: !isAdultMember,
+        graduatedAt18: isAdultMember,
+      };
+      setFamilyMembers((prev) => [...prev, member]);
+    }
+  };
+
+  const handleUpdateMember = async (memberId: string, updates: Partial<FamilyMember>) => {
+    if (!familyGroup) return;
+    if (firebaseUser?.emailVerified) {
+      await updateFamilyMemberControls(familyGroup.familyId, memberId, updates);
+    } else {
+      setFamilyMembers((prev) =>
+        prev.map((m) => (m.memberId === memberId ? { ...m, ...updates } : m))
+      );
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (!familyGroup) return;
+    if (firebaseUser?.emailVerified) {
+      await removeFamilyMember(familyGroup.familyId, memberId);
+    } else {
+      setFamilyMembers((prev) => prev.filter((m) => m.memberId !== memberId));
+    }
+  };
+
+  const handleSaveAtafApp = async (app: ConnectedAtafApp) => {
+    const normalized: ConnectedAtafApp = {
+      ...app,
+      ownerUid: firebaseUser?.emailVerified ? firebaseUser.uid : storageKey,
+    };
+    setConnectedApps((prev) => {
+      const exists = prev.some((item) => item.id === normalized.id);
+      const next = exists
+        ? prev.map((item) => (item.id === normalized.id ? normalized : item))
+        : [...prev, normalized];
+      saveLocalConnectedApps(storageKey, next);
+      return next;
+    });
+    if (firebaseUser?.emailVerified) {
+      await saveConnectedAppToFirestore(firebaseUser.uid, normalized, true);
+    }
+  };
+
+  const handleDeleteAtafApp = async (appId: string) => {
+    setConnectedApps((prev) => {
+      const next = prev.filter((item) => item.id !== appId || item.isBuiltIn);
+      saveLocalConnectedApps(storageKey, next);
+      return next;
+    });
+    if (firebaseUser?.emailVerified) {
+      await deleteConnectedAppFromFirestore(firebaseUser.uid, appId);
+    }
+  };
+
+  const handleRecordAtafActions = (newActions: AtafActionRecord[]) => {
+    if (!Array.isArray(newActions) || newActions.length === 0) return;
+    setAppActions((prev) => {
+      const seen = new Set(newActions.map((a) => a.id));
+      const next = [...newActions, ...prev.filter((a) => !seen.has(a.id))].slice(0, 30);
+      saveLocalAppActions(storageKey, next);
+      return next;
+    });
+    if (firebaseUser?.emailVerified) {
+      for (const act of newActions) {
+        void saveAppActionToFirestore(firebaseUser.uid, act).catch((err) =>
+          console.error('Save ATAF action error:', err)
+        );
+      }
+    }
+  };
+
+  const handleRunAtafPrompt = (prompt: string) => {
+    setPendingAtafPrompt({ id: Date.now(), prompt });
+    setSection('chat');
+  };
+
+  const navItems: Array<{ id: AppSection; label: string }> = [
+    { id: 'chat', label: t.nav.chat },
+    { id: 'code', label: t.nav.code },
+    { id: 'roasts', label: t.nav.roasts },
+    { id: 'games', label: t.nav.games },
+    { id: 'work', label: t.nav.work },
+    { id: 'connect', label: t.nav.connect },
+    { id: 'family', label: t.nav.family },
+  ];
+
+  return (
+    <div className={`min-h-screen flex flex-col transition-colors duration-200 ${activeTheme.bgPage} ${activeTheme.textPrimary}`}>
+      {/* Strict 3-Zone Top Navigation Bar */}
+      <header className={`border-b ${activeTheme.border} ${activeTheme.bgSurface} sticky top-0 z-30`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-6">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setSection('chat')}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus:outline-none"
+          >
+            <VexelThunderboltLogo className="w-8 h-8 shrink-0" />
+            <span className="text-lg font-extrabold font-display tracking-tight whitespace-nowrap shrink-0">
+              VEXEL AI
+            </span>
+          </button>
+
+          {/* Zone 2: Primary Navigation Links */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {navItems.map((item) => {
+              const lockedForGuest = !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (
+                      item.id === 'work' &&
+                      isSignedIn &&
+                      (activeState.mode === 'child' || Boolean(activeChildMember?.workModeBlocked))
+                    ) {
+                      setChildPromptBanner(true);
+                      return;
+                    }
+                    setSection(item.id);
+                  }}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                    section === item.id
+                      ? 'border-blue-500 font-semibold'
+                      : `border-transparent ${activeTheme.textSecondary} hover:opacity-100`
+                  }`}
+                >
+                  {item.label}
+                  {lockedForGuest && <Lock className="w-3 h-3 opacity-60" />}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Settings & Account / Guest Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textPrimary} hover:opacity-90 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
+              title="Open VEXEL AI Settings"
+            >
+              <Settings className="w-3.5 h-3.5 text-blue-500" />
+              <span>Settings</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-2`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span className="truncate max-w-[160px]">
+                {firebaseUser ? activeState.name : 'Guest · Sign In / Up'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Navigation Strip */}
+      <div className={`md:hidden border-b ${activeTheme.border} ${activeTheme.bgSurface} px-4 py-2 flex items-center gap-4 overflow-x-auto`}>
+        {navItems.map((item) => {
+          const lockedForGuest = !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 inline-flex items-center gap-1 ${
+                section === item.id ? 'border-blue-500' : `border-transparent ${activeTheme.textSecondary}`
+              }`}
+            >
+              {item.label}
+              {lockedForGuest && <Lock className="w-3 h-3 opacity-60" />}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Notifications: Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
+        {firebaseUser && !firebaseUser.emailVerified && (
+          <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+            <span>
+              Account created! Please check your email inbox to verify your address for cloud family sync, or sign in with Google for instant cloud sync.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold whitespace-nowrap"
+            >
+              Open Accounts
+            </button>
+          </div>
+        )}
+
+        {childPromptBanner && (
+          <div className={`rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>
+                <strong>Child Mode Notification:</strong>{' '}
+                {activeState.age < 18
+                  ? 'You are under 18, so VEXEL stays in Kid-Safe Child Mode with fun mascot themes (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup) until you turn 18.'
+                  : 'Switch to Child Mode anytime for kid-safe chats, silly roasts, and mascot themes.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleModeSwitch('child');
+                  setSection('themes');
+                  setChildPromptBanner(false);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold whitespace-nowrap"
+              >
+                Switch to Child Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setChildPromptBanner(false)}
+                className={`px-2.5 py-1.5 rounded-lg border ${activeTheme.border}`}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {graduationNotice && (
+          <div className={`rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+            <div className="flex items-center gap-2 font-medium">
+              <Sparkles className="w-4 h-4 text-blue-500 shrink-0" />
+              <span>{graduationNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGraduationNotice(null)}
+              className={`px-2.5 py-1 rounded-lg border ${activeTheme.border}`}
+            >
+              Got it
+            </button>
+          </div>
+        )}
+
+        {activeChildMember && previewChildId && (
+          <div className={`rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>
+                Viewing as <strong>{activeChildMember.displayName}</strong>{' '}
+                {activeState.isAdult ? '(Adult Family Member)' : '(Parent-Supervised Child Mode)'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPreviewChildId(null)}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold whitespace-nowrap"
+            >
+              Return to Owner Account
+            </button>
+          </div>
+        )}
+
+        {/* Workspace Toolbar: Active Profile, Mode Switcher, 2-Account Switcher, Theme Drawer */}
+        <section className={`rounded-xl border ${activeTheme.border} ${activeTheme.bgSurface} p-4 flex flex-wrap items-center justify-between gap-4`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <MascotAvatar theme={activeTheme} sizeClass="w-11 h-11" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-bold font-display truncate">
+                  {isSignedIn ? activeState.name : 'Guest'}
+                </h1>
+              </div>
+              <p className={`text-xs truncate ${activeTheme.textSecondary}`}>
+                {isSignedIn
+                  ? `${activeTheme.name} · ${activeState.mode.toUpperCase()} ${t.nav.mode} · ${t.nav.age} ${activeState.age}`
+                  : `${activeTheme.name} · Guest Chat Mode · Chats are saved`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Mode Segmented Control */}
+            <div className={`flex items-center gap-1 p-1 rounded-lg ${activeTheme.bgSubtle} border ${activeTheme.border}`}>
+              {(['child', 'adult', 'work'] as AccountMode[]).map((m) => {
+                const blocked =
+                  (!isSignedIn && m === 'work') ||
+                  (m === 'work' && Boolean(activeChildMember?.workModeBlocked)) ||
+                  (m !== 'child' && (activeState.age < 18 || Boolean(activeChildMember?.forceChildMode)));
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => handleModeSwitch(m)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+                      activeState.mode === m
+                        ? `${activeTheme.accentBg} text-white`
+                        : blocked
+                        ? `opacity-45 ${activeTheme.textSecondary}`
+                        : `${activeTheme.textSecondary} hover:opacity-100`
+                    }`}
+                  >
+                    {m}
+                    {!isSignedIn && m === 'work' && <Lock className="w-3 h-3" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Quick 2-Account Slot Switcher (Signed-in only) */}
+            {isSignedIn && !activeChildMember && profile.linkedAccountName && (
+              <button
+                type="button"
+                onClick={() =>
+                  void updateProfileBoth({
+                    ...profile,
+                    activeSlot: profile.activeSlot === 1 ? 2 : 1,
+                  })
+                }
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                {t.nav.switchTo} {profile.activeSlot === 1 ? profile.linkedAccountName : profile.displayName}
+              </button>
+            )}
+
+            {/* Language Picker */}
+            <div className={`px-2.5 py-1.5 rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 shrink-0`}>
+              <Languages className="w-3.5 h-3.5 opacity-75 shrink-0" />
+              <select
+                aria-label={t.nav.language}
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as AppLanguage)}
+                className={`bg-transparent text-xs font-semibold focus:outline-none cursor-pointer ${activeTheme.textPrimary}`}
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code} className="bg-slate-900 text-white">
+                    {opt.nativeLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSection('themes')}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${
+                section === 'themes' ? `${activeTheme.accentBg} text-white border-transparent` : activeTheme.bgSubtle
+              } flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+            >
+              <Palette className="w-3.5 h-3.5" />
+              {t.nav.themes}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90`}
+              title="Open VEXEL AI Settings"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Settings
+            </button>
+          </div>
+        </section>
+
+        {/* Active Feature Viewport */}
+        {section === 'chat' && (
+          <ChatPanel
+            mode={activeState.mode}
+            theme={activeTheme}
+            userName={isSignedIn ? activeState.name : 'Guest'}
+            language={language}
+            storageKey={storageKey}
+            cloudUid={firebaseUser?.emailVerified ? firebaseUser.uid : null}
+            settings={settings}
+            atafApps={connectedApps}
+            pendingAtafPrompt={pendingAtafPrompt}
+            onConsumePendingPrompt={() => setPendingAtafPrompt(null)}
+            onRecordAtafActions={handleRecordAtafActions}
+            onOpenConnectHub={() => setSection('connect')}
+            onUpdateSettings={handleUpdateSettings}
+            onOpenSettings={() => setSettingsOpen(true)}
+            clearChatsNonce={clearChatsNonce}
+            onLogActivityMinutes={handleLogMinutes}
+          />
+        )}
+
+        {!isSignedIn && GUEST_LOCKED_SECTIONS.includes(section) && (
+          <GuestFeaturePreview
+            section={section}
+            theme={activeTheme}
+            onSignIn={() => setAuthModalOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onGoToChat={() => setSection('chat')}
+          />
+        )}
+
+        {isSignedIn && section === 'code' && (
+          <CodeStudio
+            mode={activeState.mode}
+            theme={activeTheme}
+            userName={activeState.name}
+            language={language}
+            defaultThinkMode={settings.defaultThinkMode}
+            behavior={settings.behavior}
+            completionDing={settings.completionDing}
+            clearHistoryNonce={clearCodeNonce}
+          />
+        )}
+
+        {isSignedIn && section === 'roasts' && (
+          <RoastStudio
+            mode={activeState.mode}
+            theme={activeTheme}
+            language={language}
+            roastsAllowedByParent={activeChildMember?.roastsAllowed ?? 'kid-safe'}
+            savedRoasts={savedRoasts}
+            completionDing={settings.completionDing}
+            onSaveRoast={handleSaveRoast}
+            onDeleteRoast={handleDeleteRoast}
+          />
+        )}
+
+        {isSignedIn && section === 'games' && (
+          <GamesArena
+            mode={activeState.mode}
+            theme={activeTheme}
+            language={language}
+            childControls={activeChildMember}
+            recentMatches={recentMatches}
+            defaultSoundOn={settings.gameSounds}
+            onRecordMatch={handleRecordMatch}
+            onLogActivityMinutes={handleLogMinutes}
+          />
+        )}
+
+        {isSignedIn && section === 'work' && (
+          <WorkWorkspace
+            theme={activeTheme}
+            userName={activeState.name}
+            language={language}
+            defaultThinkMode={settings.defaultThinkMode}
+            behavior={settings.behavior}
+            completionDing={settings.completionDing}
+          />
+        )}
+
+        {isSignedIn && section === 'family' && (
+          <FamilySafetyHub
+            theme={activeTheme}
+            isAdult={activeState.isAdult}
+            isVerifiedCloudUser={Boolean(firebaseUser?.emailVerified)}
+            userUid={firebaseUser?.uid || profile.uid}
+            userName={profile.displayName}
+            familyGroup={familyGroup}
+            members={familyMembers}
+            onCreateFamily={handleCreateFamily}
+            onAddChild={handleAddChild}
+            onUpdateMember={handleUpdateMember}
+            onRemoveMember={handleRemoveMember}
+            onPreviewChildProfile={(member) => setPreviewChildId(member.memberId)}
+            onSimulateTurn18={handleSimulateTurn18}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        )}
+
+        {section === 'connect' && (
+          <ConnectedAppsHub
+            theme={activeTheme}
+            apps={connectedApps}
+            actions={appActions}
+            isCloudSynced={Boolean(firebaseUser?.emailVerified)}
+            onSaveApp={handleSaveAtafApp}
+            onDeleteApp={handleDeleteAtafApp}
+            onRunPrompt={handleRunAtafPrompt}
+          />
+        )}
+
+        {section === 'themes' && (
+          <ThemeGallery
+            activeTheme={activeTheme}
+            mode={activeState.mode}
+            birthDate={activeState.birthDate}
+            onSelectTheme={handleThemeSelect}
+            onSimulateTurn18={handleSimulateTurn18}
+          />
+        )}
+      </main>
+
+      {/* Editorial Footer with ATAF (Atomic Tech and Film) Brand Mark */}
+      <footer className={`border-t ${activeTheme.border} ${activeTheme.bgSurface} py-5 px-6 mt-8`}>
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <VexelThunderboltLogo className="w-5 h-5" />
+            <span className="font-semibold">VEXEL AI</span>
+            <span className={activeTheme.textSecondary}>by</span>
+            <AtafBrandMark size="md" />
+            <span className={activeTheme.textSecondary}>(Atomic Tech and Film)</span>
+          </div>
+          <div className={`flex items-center gap-3 ${activeTheme.textSecondary}`}>
+            <span>Kid-Safe Themes</span>
+            <span aria-hidden="true">·</span>
+            <span>Family Safety Groups</span>
+            <span aria-hidden="true">·</span>
+            <span>Work Mode</span>
+          </div>
+        </div>
+      </footer>
+
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        firebaseUser={firebaseUser}
+        profile={profile}
+        theme={activeTheme}
+        onProfileChange={(next) => void updateProfileBoth(next)}
+        onAgeCheckPrompt={(isMinor) => {
+          if (isMinor) {
+            setChildPromptBanner(true);
+          }
+        }}
+      />
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={activeTheme}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        language={language}
+        onChangeLanguage={setLanguage}
+        isSignedIn={isSignedIn}
+        userName={isSignedIn ? activeState.name : 'Guest'}
+        userEmail={profile.email}
+        activeMode={activeState.mode}
+        onOpenThemes={() => setSection('themes')}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onClearSavedChats={handleClearSavedChats}
+        onClearCodeHistory={handleClearCodeHistory}
+      />
+    </div>
+  );
+}
