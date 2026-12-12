@@ -3,6 +3,7 @@ import {
   X,
   Zap,
   Brain,
+  Users,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -25,7 +26,7 @@ import {
   ExpressionLevel,
   ThemeDefinition,
 } from '../types';
-import { LANGUAGE_OPTIONS } from '../i18n';
+import { LANGUAGE_OPTIONS, getTranslations } from '../i18n';
 import { DEFAULT_APP_SETTINGS } from '../settings';
 import { playCompletionDing } from '../utils/sound';
 
@@ -49,13 +50,13 @@ interface SettingsModalProps {
 
 type SettingsTab = 'ai' | 'display' | 'data';
 
-const ACTING_PRESETS: Array<{ id: AiActStyle; label: string; hint: string }> = [
-  { id: 'balanced', label: 'Adaptive', hint: 'Expressive when needed, sharp on facts' },
-  { id: 'concise', label: 'Direct & Short', hint: 'Brief, crisp, zero filler' },
-  { id: 'expressive', label: 'Warm & Lively', hint: 'Enthusiastic, personable, vivid' },
-  { id: 'teacher', label: 'Patient Teacher', hint: 'Step-by-step with clear analogies' },
-  { id: 'creative', label: 'Creative Spark', hint: 'Bold brainstorming & fresh angles' },
-  { id: 'analyst', label: 'Deep Analyst', hint: 'Rigorous logic, trade-offs & edge cases' },
+const PRESET_IDS: AiActStyle[] = [
+  'balanced',
+  'concise',
+  'expressive',
+  'teacher',
+  'creative',
+  'analyst',
 ];
 
 export function SettingsModal({
@@ -82,6 +83,8 @@ export function SettingsModal({
 
   if (!isOpen) return null;
 
+  const t = getTranslations(language);
+
   const notify = (msg: string) => {
     setFeedback(msg);
     window.setTimeout(() => {
@@ -89,12 +92,15 @@ export function SettingsModal({
     }, 2400);
   };
 
+  const localizedMode = t.modes[activeMode] || activeMode;
+  const themeTagline = t.themeTaglines[theme.id] || theme.tagline;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="VEXEL AI Settings"
+      aria-label={t.settings.title}
     >
       <div
         className={`w-full max-w-2xl rounded-xl border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden max-h-[90vh] flex flex-col`}
@@ -104,16 +110,14 @@ export function SettingsModal({
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="w-5 h-5 text-blue-500 shrink-0" />
             <div>
-              <h2 className="text-lg font-bold font-display">Settings</h2>
-              <p className={`text-xs ${theme.textSecondary}`}>
-                Customize AI behavior, thinking speed, display, audio, and local data.
-              </p>
+              <h2 className="text-lg font-bold font-display">{t.settings.title}</h2>
+              <p className={`text-xs ${theme.textSecondary}`}>{t.settings.subtitle}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close settings"
+            aria-label={t.settings.closeAria}
             className={`p-2 rounded-lg border ${theme.border} ${theme.textSecondary} hover:opacity-100`}
           >
             <X className="w-4 h-4" />
@@ -124,9 +128,9 @@ export function SettingsModal({
         <div className={`px-6 pt-3 pb-2 border-b ${theme.border} flex items-center gap-1.5`}>
           {(
             [
-              { id: 'ai', label: 'AI & Behavior' },
-              { id: 'display', label: 'Display & Audio' },
-              { id: 'data', label: 'Account & Data' },
+              { id: 'ai', label: t.settings.tabs.ai },
+              { id: 'display', label: t.settings.tabs.display },
+              { id: 'data', label: t.settings.tabs.data },
             ] as Array<{ id: SettingsTab; label: string }>
           ).map((tab) => (
             <button
@@ -157,8 +161,10 @@ export function SettingsModal({
             <div className="space-y-5">
               {/* Default Thinking Speed */}
               <div className="space-y-2">
-                <label className="text-xs font-bold font-display block">Default Thinking Speed</label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="text-xs font-bold font-display block">
+                  {t.settings.defaultThinkingSpeed}
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -172,13 +178,13 @@ export function SettingsModal({
                   >
                     <Zap className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="text-xs font-semibold">Quick</div>
+                      <div className="text-xs font-semibold">{t.settings.quickTitle}</div>
                       <div
                         className={`text-[11px] ${
                           settings.defaultThinkMode === 'fast' ? 'text-white/85' : theme.textSecondary
                         }`}
                       >
-                        Instant answers with minimal delay.
+                        {t.settings.quickDesc}
                       </div>
                     </div>
                   </button>
@@ -196,13 +202,37 @@ export function SettingsModal({
                   >
                     <Brain className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="text-xs font-semibold">Think Long</div>
+                      <div className="text-xs font-semibold">{t.settings.thinkLongTitle}</div>
                       <div
                         className={`text-[11px] ${
                           settings.defaultThinkMode === 'deep' ? 'text-white/85' : theme.textSecondary
                         }`}
                       >
-                        Extended step-by-step reasoning and checks.
+                        {t.settings.thinkLongDesc}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, defaultThinkMode: 'council' })
+                    }
+                    className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
+                      settings.defaultThinkMode === 'council'
+                        ? 'bg-emerald-600 text-white border-transparent'
+                        : `${theme.border} ${theme.bgSubtle}`
+                    }`}
+                  >
+                    <Users className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-semibold">{t.settings.councilTitle}</div>
+                      <div
+                        className={`text-[11px] ${
+                          settings.defaultThinkMode === 'council' ? 'text-white/85' : theme.textSecondary
+                        }`}
+                      >
+                        {t.settings.councilDesc}
                       </div>
                     </div>
                   </button>
@@ -213,14 +243,18 @@ export function SettingsModal({
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                  <label className="text-xs font-bold font-display">AI Expression</label>
+                  <label className="text-xs font-bold font-display">{t.settings.aiExpression}</label>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: 'auto', label: 'When Needed', desc: 'Smart mood & tone' },
-                      { id: 'expressive', label: 'More Expressive', desc: 'Warm & lively' },
-                      { id: 'minimal', label: 'Calm / Minimal', desc: 'No mood tags' },
+                      { id: 'auto', label: t.settings.exprAuto, desc: t.settings.exprAutoDesc },
+                      {
+                        id: 'expressive',
+                        label: t.settings.exprExpressive,
+                        desc: t.settings.exprExpressiveDesc,
+                      },
+                      { id: 'minimal', label: t.settings.exprMinimal, desc: t.settings.exprMinimalDesc },
                     ] as Array<{ id: ExpressionLevel; label: string; desc: string }>
                   ).map((opt) => (
                     <button
@@ -250,34 +284,37 @@ export function SettingsModal({
 
               {/* Acting Style Presets & Custom Instruction */}
               <div className="space-y-2.5">
-                <label className="text-xs font-bold font-display block">How VEXEL Acts</label>
+                <label className="text-xs font-bold font-display block">{t.settings.howVenexActs}</label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {ACTING_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          ...settings,
-                          behavior: { ...settings.behavior, style: preset.id },
-                        })
-                      }
-                      className={`p-2.5 rounded-lg border text-left transition-colors ${
-                        settings.behavior.style === preset.id
-                          ? `${theme.accentBg} text-white border-transparent`
-                          : `${theme.border} ${theme.bgSubtle}`
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">{preset.label}</div>
-                      <div
-                        className={`text-[10px] ${
-                          settings.behavior.style === preset.id ? 'text-white/85' : theme.textSecondary
+                  {PRESET_IDS.map((presetId) => {
+                    const preset = t.chat.presets[presetId];
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            ...settings,
+                            behavior: { ...settings.behavior, style: presetId },
+                          })
+                        }
+                        className={`p-2.5 rounded-lg border text-left transition-colors ${
+                          settings.behavior.style === presetId
+                            ? `${theme.accentBg} text-white border-transparent`
+                            : `${theme.border} ${theme.bgSubtle}`
                         }`}
                       >
-                        {preset.hint}
-                      </div>
-                    </button>
-                  ))}
+                        <div className="text-xs font-semibold">{preset.label}</div>
+                        <div
+                          className={`text-[10px] ${
+                            settings.behavior.style === presetId ? 'text-white/85' : theme.textSecondary
+                          }`}
+                        >
+                          {preset.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
                 <input
                   type="text"
@@ -289,7 +326,7 @@ export function SettingsModal({
                       behavior: { ...settings.behavior, customInstruction: e.target.value },
                     })
                   }
-                  placeholder="Optional custom instruction: e.g., Act like a supportive tutor, keep replies short..."
+                  placeholder={t.settings.customInstructionPlaceholder}
                   className={`w-full px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
                 />
               </div>
@@ -301,9 +338,9 @@ export function SettingsModal({
                 <div className="flex items-center gap-2.5">
                   <Globe className="w-4 h-4 text-blue-500 shrink-0" />
                   <div>
-                    <div className="text-xs font-semibold">Live Web Search in Chat</div>
+                    <div className="text-xs font-semibold">{t.settings.liveWebSearchTitle}</div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Automatically look up real-time news, weather, scores, and URLs.
+                      {t.settings.liveWebSearchDesc}
                     </div>
                   </div>
                 </div>
@@ -321,7 +358,7 @@ export function SettingsModal({
                       : `${theme.bgSurface} border ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  {settings.defaultWebSearch ? 'On' : 'Off'}
+                  {settings.defaultWebSearch ? t.common.on : t.common.off}
                 </button>
               </div>
             </div>
@@ -336,14 +373,14 @@ export function SettingsModal({
                 <div className="flex items-center gap-2.5">
                   <Languages className="w-4 h-4 text-blue-500 shrink-0" />
                   <div>
-                    <div className="text-xs font-semibold">App & AI Language</div>
+                    <div className="text-xs font-semibold">{t.settings.appAiLanguageTitle}</div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Changes both the interface labels and VEXEL AI reply language.
+                      {t.settings.appAiLanguageDesc}
                     </div>
                   </div>
                 </div>
                 <select
-                  aria-label="Select Language"
+                  aria-label={t.settings.selectLanguageAria}
                   value={language}
                   onChange={(e) => onChangeLanguage(e.target.value as AppLanguage)}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary}`}
@@ -363,9 +400,11 @@ export function SettingsModal({
                 <div className="flex items-center gap-2.5">
                   <Palette className="w-4 h-4 text-blue-500 shrink-0" />
                   <div>
-                    <div className="text-xs font-semibold">Active Theme: {theme.name}</div>
+                    <div className="text-xs font-semibold">
+                      {t.settings.activeThemeLabel(theme.name)}
+                    </div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Mode: {activeMode.toUpperCase()} · {theme.tagline}
+                      {t.nav.mode}: {localizedMode.toUpperCase()} · {themeTagline}
                     </div>
                   </div>
                 </div>
@@ -377,7 +416,7 @@ export function SettingsModal({
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md ${theme.accentBg} text-white whitespace-nowrap`}
                 >
-                  Browse Themes
+                  {t.settings.browseThemes}
                 </button>
               </div>
 
@@ -388,9 +427,9 @@ export function SettingsModal({
                 <div className="flex items-center gap-2.5">
                   <Clock className="w-4 h-4 text-blue-500 shrink-0" />
                   <div>
-                    <div className="text-xs font-semibold">Show Live Clock in Chat</div>
+                    <div className="text-xs font-semibold">{t.settings.showLiveClockTitle}</div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Display current time and date in the AI Chat header.
+                      {t.settings.showLiveClockDesc}
                     </div>
                   </div>
                 </div>
@@ -405,7 +444,7 @@ export function SettingsModal({
                       : `${theme.bgSurface} border ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  {settings.showChatClock ? 'Shown' : 'Hidden'}
+                  {settings.showChatClock ? t.common.shown : t.common.hidden}
                 </button>
               </div>
 
@@ -416,9 +455,9 @@ export function SettingsModal({
                 <div className="flex items-center gap-2.5">
                   <Bell className={`w-4 h-4 shrink-0 ${settings.completionDing ? 'text-blue-500' : 'text-slate-400'}`} />
                   <div>
-                    <div className="text-xs font-semibold">AI Done Ding Sound</div>
+                    <div className="text-xs font-semibold">{t.settings.dingTitle}</div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Play a soft completion chime when VEXEL finishes a reply, code build, or brief.
+                      {t.settings.dingDesc}
                     </div>
                   </div>
                 </div>
@@ -428,7 +467,7 @@ export function SettingsModal({
                     onClick={() => playCompletionDing(true)}
                     className={`px-2.5 py-1.5 text-xs font-medium rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 whitespace-nowrap`}
                   >
-                    Test
+                    {t.common.test}
                   </button>
                   <button
                     type="button"
@@ -443,7 +482,7 @@ export function SettingsModal({
                         : `${theme.bgSurface} border ${theme.border} ${theme.textSecondary}`
                     }`}
                   >
-                    {settings.completionDing ? 'On' : 'Muted'}
+                    {settings.completionDing ? t.common.on : t.common.muted}
                   </button>
                 </div>
               </div>
@@ -459,9 +498,9 @@ export function SettingsModal({
                     <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
                   )}
                   <div>
-                    <div className="text-xs font-semibold">Game Sound Effects</div>
+                    <div className="text-xs font-semibold">{t.settings.gameSoundsTitle}</div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      Play synthesized sound cues for moves and wins in Games Arena.
+                      {t.settings.gameSoundsDesc}
                     </div>
                   </div>
                 </div>
@@ -476,7 +515,7 @@ export function SettingsModal({
                       : `${theme.bgSurface} border ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  {settings.gameSounds ? 'On' : 'Muted'}
+                  {settings.gameSounds ? t.common.on : t.common.muted}
                 </button>
               </div>
 
@@ -485,9 +524,9 @@ export function SettingsModal({
                 className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex items-center justify-between gap-4`}
               >
                 <div>
-                  <div className="text-xs font-semibold">Reduce Animations</div>
+                  <div className="text-xs font-semibold">{t.settings.reduceMotionTitle}</div>
                   <div className={`text-[11px] ${theme.textSecondary}`}>
-                    Turns off mascot bounce/tilt expression animations and transitions.
+                    {t.settings.reduceMotionDesc}
                   </div>
                 </div>
                 <button
@@ -501,7 +540,7 @@ export function SettingsModal({
                       : `${theme.bgSurface} border ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  {settings.reduceMotion ? 'On' : 'Off'}
+                  {settings.reduceMotion ? t.common.on : t.common.off}
                 </button>
               </div>
             </div>
@@ -517,12 +556,12 @@ export function SettingsModal({
                   <UserCheck className="w-4 h-4 text-blue-500 shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate">
-                      {isSignedIn ? `${userName} (${userEmail || 'Signed in'})` : 'Guest Session'}
+                      {isSignedIn
+                        ? t.settings.signedInLabel(userName, userEmail)
+                        : t.settings.guestSession}
                     </div>
                     <div className={`text-[11px] ${theme.textSecondary}`}>
-                      {isSignedIn
-                        ? 'Full access unlocked: Games, Code Studio, Work Mode, Roasts, Family Safety & cloud chat sync.'
-                        : 'Chat and Themes available. Sign in to unlock Games, Code Studio, Work Mode, Roasts & Family Safety.'}
+                      {isSignedIn ? t.settings.signedInDesc : t.settings.guestDesc}
                     </div>
                   </div>
                 </div>
@@ -534,7 +573,7 @@ export function SettingsModal({
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md ${theme.accentBg} text-white whitespace-nowrap`}
                 >
-                  {isSignedIn ? 'Manage Account' : 'Sign In / Up'}
+                  {isSignedIn ? t.settings.manageAccount : t.settings.signInUp}
                 </button>
               </div>
 
@@ -543,9 +582,11 @@ export function SettingsModal({
                 className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}
               >
                 <div>
-                  <div className="text-xs font-semibold">Clear Local Saved Chats</div>
+                  <div className="text-xs font-semibold">{t.settings.clearSavedChatsTitle}</div>
                   <div className={`text-[11px] ${theme.textSecondary}`}>
-                    Removes locally stored chat threads for the active {isSignedIn ? 'account' : 'guest'} session.
+                    {isSignedIn
+                      ? t.settings.clearSavedChatsDescAccount
+                      : t.settings.clearSavedChatsDescGuest}
                   </div>
                 </div>
                 {confirmClearChats ? (
@@ -555,18 +596,18 @@ export function SettingsModal({
                       onClick={() => {
                         onClearSavedChats();
                         setConfirmClearChats(false);
-                        notify('Local saved chats cleared.');
+                        notify(t.settings.clearedChatsFeedback);
                       }}
                       className="px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 text-white whitespace-nowrap"
                     >
-                      Confirm Clear
+                      {t.common.confirmClear}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmClearChats(false)}
                       className={`px-2.5 py-1.5 text-xs rounded-md border ${theme.border}`}
                     >
-                      Cancel
+                      {t.common.cancel}
                     </button>
                   </div>
                 ) : (
@@ -576,7 +617,7 @@ export function SettingsModal({
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md border ${theme.border} text-red-400 hover:bg-red-500/10 flex items-center gap-1.5 whitespace-nowrap`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Clear Chats
+                    {t.settings.clearChatsBtn}
                   </button>
                 )}
               </div>
@@ -586,9 +627,9 @@ export function SettingsModal({
                 className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}
               >
                 <div>
-                  <div className="text-xs font-semibold">Clear Code Studio History</div>
+                  <div className="text-xs font-semibold">{t.settings.clearCodeHistoryTitle}</div>
                   <div className={`text-[11px] ${theme.textSecondary}`}>
-                    Removes saved generated code snippets stored in this browser.
+                    {t.settings.clearCodeHistoryDesc}
                   </div>
                 </div>
                 {confirmClearCode ? (
@@ -598,18 +639,18 @@ export function SettingsModal({
                       onClick={() => {
                         onClearCodeHistory();
                         setConfirmClearCode(false);
-                        notify('Code Studio history cleared.');
+                        notify(t.settings.clearedCodeFeedback);
                       }}
                       className="px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 text-white whitespace-nowrap"
                     >
-                      Confirm Clear
+                      {t.common.confirmClear}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmClearCode(false)}
                       className={`px-2.5 py-1.5 text-xs rounded-md border ${theme.border}`}
                     >
-                      Cancel
+                      {t.common.cancel}
                     </button>
                   </div>
                 ) : (
@@ -619,7 +660,7 @@ export function SettingsModal({
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md border ${theme.border} text-red-400 hover:bg-red-500/10 flex items-center gap-1.5 whitespace-nowrap`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Clear Code History
+                    {t.settings.clearCodeBtn}
                   </button>
                 )}
               </div>
@@ -629,21 +670,21 @@ export function SettingsModal({
                 className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}
               >
                 <div>
-                  <div className="text-xs font-semibold">Reset Settings to Defaults</div>
+                  <div className="text-xs font-semibold">{t.settings.resetDefaultsTitle}</div>
                   <div className={`text-[11px] ${theme.textSecondary}`}>
-                    Restores Quick thinking speed, Adaptive behavior, Auto expressions, and display defaults.
+                    {t.settings.resetDefaultsDesc}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
                     onUpdateSettings(DEFAULT_APP_SETTINGS);
-                    notify('All settings restored to defaults.');
+                    notify(t.settings.resetFeedback);
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md border ${theme.border} ${theme.bgSurface} flex items-center gap-1.5 whitespace-nowrap`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Reset Defaults
+                  {t.settings.resetDefaultsBtn}
                 </button>
               </div>
             </div>

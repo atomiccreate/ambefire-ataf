@@ -28,7 +28,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes vexel-bounce-gentle {
+@keyframes venex-bounce-gentle {
   0%, 100% {
     transform: translateY(0) scale(1);
   }
@@ -37,7 +37,7 @@
   }
 }
 
-@keyframes vexel-tilt-curious {
+@keyframes venex-tilt-curious {
   0%, 100% {
     transform: rotate(0deg);
   }
@@ -46,7 +46,7 @@
   }
 }
 
-@keyframes vexel-nod-happy {
+@keyframes venex-nod-happy {
   0%, 100% {
     transform: translateY(0) rotate(0deg);
   }
@@ -58,7 +58,7 @@
   }
 }
 
-@keyframes vexel-think-breath {
+@keyframes venex-think-breath {
   0%, 100% {
     transform: scale(1);
     opacity: 1;
@@ -69,28 +69,28 @@
   }
 }
 
-.vexel-expr-excited,
-.vexel-expr-proud {
-  animation: vexel-bounce-gentle 0.9s cubic-bezier(0.16, 1, 0.3, 1) 1;
+.venex-expr-excited,
+.venex-expr-proud {
+  animation: venex-bounce-gentle 0.9s cubic-bezier(0.16, 1, 0.3, 1) 1;
 }
 
-.vexel-expr-curious {
-  animation: vexel-tilt-curious 1.2s cubic-bezier(0.16, 1, 0.3, 1) 1;
+.venex-expr-curious {
+  animation: venex-tilt-curious 1.2s cubic-bezier(0.16, 1, 0.3, 1) 1;
 }
 
-.vexel-expr-happy,
-.vexel-expr-playful,
-.vexel-expr-empathetic {
-  animation: vexel-nod-happy 0.85s cubic-bezier(0.16, 1, 0.3, 1) 1;
+.venex-expr-happy,
+.venex-expr-playful,
+.venex-expr-empathetic {
+  animation: venex-nod-happy 0.85s cubic-bezier(0.16, 1, 0.3, 1) 1;
 }
 
-.vexel-expr-thinking {
-  animation: vexel-think-breath 1.4s ease-in-out infinite;
+.venex-expr-thinking {
+  animation: venex-think-breath 1.4s ease-in-out infinite;
 }
 
-.vexel-reduce-motion *,
-.vexel-reduce-motion *::before,
-.vexel-reduce-motion *::after {
+.venex-reduce-motion *,
+.venex-reduce-motion *::before,
+.venex-reduce-motion *::after {
   animation-duration: 0.01ms !important;
   transition-duration: 0.01ms !important;
 }

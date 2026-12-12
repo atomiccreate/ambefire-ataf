@@ -18,6 +18,15 @@ import {
   SlidersHorizontal,
   Settings,
   Link2,
+  Users,
+  Bookmark,
+  LayoutPanelLeft,
+  Volume2,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  Lightbulb,
 } from 'lucide-react';
 import {
   AccountMode,
@@ -27,21 +36,29 @@ import {
   AppLanguage,
   AppSettings,
   AtafActionRecord,
+  ChatFocus,
   ChatMessage,
   ChatSession,
   ConnectedAtafApp,
+  CouncilNote,
   ThemeDefinition,
   ThinkMode,
 } from '../types';
 import { normalizeSafeHttpUrl } from '../atafApps';
-import { getLanguageOption, getTranslations } from '../i18n';
+import {
+  formatLocalizedDate,
+  formatLocalizedTime,
+  getLanguageOption,
+  getTranslations,
+} from '../i18n';
 import {
   ExpressionFaceIcon,
   getMoodMeta,
   MascotAvatar,
-  VexelThunderboltLogo,
+  VenexThunderboltLogo,
 } from './Branding';
 import { RichMessage } from './RichMessage';
+import { LiveCanvasPanel } from './LiveCanvasPanel';
 import {
   deleteSavedChatFromFirestore,
   loadSavedChats,
@@ -50,7 +67,7 @@ import {
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
 import { DEFAULT_APP_SETTINGS } from '../settings';
 
-function LiveClock({ locale, theme }: { locale: string; theme: ThemeDefinition }) {
+function LiveClock({ language, theme }: { language: AppLanguage; theme: ThemeDefinition }) {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -60,18 +77,8 @@ function LiveClock({ locale, theme }: { locale: string; theme: ThemeDefinition }
     return () => window.clearInterval(interval);
   }, []);
 
-  const formattedTime = now.toLocaleTimeString(locale, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-
-  const formattedDate = now.toLocaleDateString(locale, {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const formattedTime = formatLocalizedTime(now, language);
+  const formattedDate = formatLocalizedDate(now, language);
 
   return (
     <div
@@ -111,46 +118,44 @@ interface AttachedFile {
   content: string;
 }
 
+interface AttachedImage {
+  name: string;
+  mimeType: string;
+  data: string;
+  dataUrl: string;
+}
+
 const CHAT_STORAGE_PREFIX = 'vexel_ai_chats_v1_';
-const BEHAVIOR_STORAGE_PREFIX = 'vexel_ai_behavior_v1_';
-const THINK_MODE_STORAGE_PREFIX = 'vexel_ai_think_v1_';
+const MEMORY_STORAGE_PREFIX = 'vexel_ai_memories_v1_';
 
-const DEFAULT_BEHAVIOR: AiBehaviorConfig = {
-  style: 'balanced',
-  customInstruction: '',
-};
-
-const ACTING_PRESETS: Array<{ id: AiActStyle; label: string; hint: string }> = [
-  { id: 'balanced', label: 'Adaptive', hint: 'Expressive when needed, sharp on facts' },
-  { id: 'concise', label: 'Direct & Short', hint: 'Brief, crisp, zero filler' },
-  { id: 'expressive', label: 'Warm & Lively', hint: 'Enthusiastic, personable, vivid' },
-  { id: 'teacher', label: 'Patient Teacher', hint: 'Step-by-step with clear analogies' },
-  { id: 'creative', label: 'Creative Spark', hint: 'Bold brainstorming & fresh angles' },
-  { id: 'analyst', label: 'Deep Analyst', hint: 'Rigorous logic, trade-offs & edge cases' },
+const PRESET_IDS: AiActStyle[] = [
+  'balanced',
+  'concise',
+  'expressive',
+  'teacher',
+  'creative',
+  'analyst',
 ];
 
-function loadLocalBehavior(storageKey: string): AiBehaviorConfig {
+const FOCUS_OPTIONS: ChatFocus[] = ['general', 'research', 'compare', 'code', 'study'];
+
+function loadLocalMemories(storageKey: string): string[] {
   try {
-    const raw = localStorage.getItem(`${BEHAVIOR_STORAGE_PREFIX}${storageKey}`);
-    if (!raw) return DEFAULT_BEHAVIOR;
-    const parsed = JSON.parse(raw) as Partial<AiBehaviorConfig>;
-    const validStyles = new Set<AiActStyle>(ACTING_PRESETS.map((p) => p.id));
-    return {
-      style: parsed.style && validStyles.has(parsed.style) ? parsed.style : 'balanced',
-      customInstruction:
-        typeof parsed.customInstruction === 'string' ? parsed.customInstruction.slice(0, 400) : '',
-    };
+    const raw = localStorage.getItem(`${MEMORY_STORAGE_PREFIX}${storageKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 25);
   } catch {
-    return DEFAULT_BEHAVIOR;
+    return [];
   }
 }
 
-function loadLocalThinkMode(storageKey: string): ThinkMode {
+function saveLocalMemories(storageKey: string, memories: string[]) {
   try {
-    const raw = localStorage.getItem(`${THINK_MODE_STORAGE_PREFIX}${storageKey}`);
-    return raw === 'deep' ? 'deep' : 'fast';
+    localStorage.setItem(`${MEMORY_STORAGE_PREFIX}${storageKey}`, JSON.stringify(memories.slice(0, 25)));
   } catch {
-    return 'fast';
+    // ignore storage quota errors
   }
 }
 
@@ -175,8 +180,93 @@ function saveLocalSessions(storageKey: string, sessions: ChatSession[]) {
 
 function deriveChatTitle(text: string): string {
   const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return 'Saved Chat';
+  if (!clean) return 'Chat';
   return clean.length > 48 ? `${clean.slice(0, 48)}...` : clean;
+}
+
+function extractLastHtmlOrSvgBlock(text: string): { code: string; lang: string } | null {
+  const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  let found: { code: string; lang: string } | null = null;
+  while ((match = regex.exec(text)) !== null) {
+    const lang = (match[1] || '').toLowerCase();
+    const code = match[2].trim();
+    const lower = code.toLowerCase();
+    if (
+      lang === 'html' ||
+      lang === 'htm' ||
+      lang === 'svg' ||
+      lower.startsWith('<!doctype html') ||
+      lower.startsWith('<html') ||
+      lower.startsWith('<svg')
+    ) {
+      found = { code, lang: lang || 'html' };
+    }
+  }
+  return found;
+}
+
+async function processImageFile(file: File): Promise<AttachedImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('read_failed'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('read_failed'));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('read_failed'));
+      img.onload = () => {
+        const maxDim = 1600;
+        let width = img.naturalWidth || img.width || 800;
+        let height = img.naturalHeight || img.height || 600;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          const commaIdx = rawDataUrl.indexOf(',');
+          resolve({
+            name: file.name || 'image.png',
+            mimeType: file.type || 'image/png',
+            data: commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : rawDataUrl,
+            dataUrl: rawDataUrl,
+          });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const outDataUrl = canvas.toDataURL(outMime, 0.85);
+        const commaIdx = outDataUrl.indexOf(',');
+        resolve({
+          name: file.name || 'image.jpg',
+          mimeType: outMime,
+          data: commaIdx >= 0 ? outDataUrl.slice(commaIdx + 1) : outDataUrl,
+          dataUrl: outDataUrl,
+        });
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function summarizeMemoryFact(text: string): string {
+  const clean = text.replace(/```[\s\S]*?```/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const firstSentence = clean.split(/(?<=[.!?])\s+/)[0] || clean;
+  return firstSentence.length > 160 ? `${firstSentence.slice(0, 157)}...` : firstSentence;
 }
 
 export function ChatPanel({
@@ -207,17 +297,36 @@ export function ChatPanel({
     return initial[0]?.messages || [];
   });
 
+  const [memories, setMemories] = useState<string[]>(() => loadLocalMemories(storageKey));
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [rememberedIds, setRememberedIds] = useState<Record<string, boolean>>({});
+
   const [showSavedDrawer, setShowSavedDrawer] = useState(false);
   const [showBehaviorDrawer, setShowBehaviorDrawer] = useState(false);
+  const [showMemoryDrawer, setShowMemoryDrawer] = useState(false);
+
+  const [showCanvas, setShowCanvas] = useState(false);
+  const [canvasCode, setCanvasCode] = useState('');
+  const [canvasTitle, setCanvasTitle] = useState('');
+
+  const [focus, setFocus] = useState<ChatFocus>('general');
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [researchStatus, setResearchStatus] = useState('');
   const [error, setError] = useState('');
   const [searchNotice, setSearchNotice] = useState('');
+  const [infoNotice, setInfoNotice] = useState('');
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(settings.defaultWebSearch);
   const [attachment, setAttachment] = useState<AttachedFile | null>(null);
+  const [imageAttachment, setImageAttachment] = useState<AttachedImage | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [copiedAtafId, setCopiedAtafId] = useState<string | null>(null);
+
+  const [openThoughtIds, setOpenThoughtIds] = useState<Record<string, boolean>>({});
+  const [openCouncilIds, setOpenCouncilIds] = useState<Record<string, boolean>>({});
+
+  const [enhancing, setEnhancing] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const thinkMode: ThinkMode = settings.defaultThinkMode;
   const behavior: AiBehaviorConfig = settings.behavior;
@@ -235,6 +344,7 @@ export function ChatPanel({
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
@@ -252,7 +362,7 @@ export function ChatPanel({
     setMessages([]);
   }, [clearChatsNonce]);
 
-  // Reload saved chats whenever account/guest storageKey changes
+  // Reload saved chats & memories whenever account/guest storageKey changes
   useEffect(() => {
     const local = loadLocalSessions(storageKey);
     setSessions(local);
@@ -263,8 +373,10 @@ export function ChatPanel({
       setActiveChatId(`chat_${Date.now()}`);
       setMessages([]);
     }
+    setMemories(loadLocalMemories(storageKey));
     setError('');
     setSearchNotice('');
+    setInfoNotice('');
   }, [storageKey]);
 
   // Sync saved chats from Firestore when signed in & verified
@@ -285,6 +397,9 @@ export function ChatPanel({
                 messages: cs.messages.map((cm, i) => ({
                   ...cm,
                   sources: existing?.messages[i]?.sources || cm.sources,
+                  thought: existing?.messages[i]?.thought,
+                  councilNotes: existing?.messages[i]?.councilNotes,
+                  followUps: existing?.messages[i]?.followUps,
                 })),
               });
             }
@@ -304,7 +419,7 @@ export function ChatPanel({
   }, [cloudUid, storageKey]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    endRef.current?.scrollIntoView({ behavior: loading ? 'auto' : 'smooth' });
   }, [messages, loading]);
 
   useEffect(() => {
@@ -313,6 +428,19 @@ export function ChatPanel({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [input]);
+
+  // Clean up TTS playback on unmount
+  useEffect(() => {
+    return () => {
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+        activeAudioRef.current = null;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   const persistSessionUpdate = useCallback(
     (chatId: string, updatedMsgs: ChatMessage[], firstTitleText: string) => {
@@ -336,6 +464,36 @@ export function ChatPanel({
     [mode, storageKey]
   );
 
+  const addMemoryFact = (fact: string) => {
+    const clean = fact.replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (!clean) return;
+    setMemories((prev) => {
+      if (prev.includes(clean)) return prev;
+      const next = [clean, ...prev].slice(0, 25);
+      saveLocalMemories(storageKey, next);
+      return next;
+    });
+  };
+
+  const removeMemoryFact = (idx: number) => {
+    setMemories((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      saveLocalMemories(storageKey, next);
+      return next;
+    });
+  };
+
+  const clearAllMemories = () => {
+    setMemories([]);
+    saveLocalMemories(storageKey, []);
+  };
+
+  const handleOpenCanvas = (code: string, lang: string) => {
+    setCanvasCode(code);
+    setCanvasTitle(`${lang.toUpperCase()} · ${t.canvas.defaultTitle}`);
+    setShowCanvas(true);
+  };
+
   const handleNewChat = () => {
     if (loading) handleStop();
     const freshId = `chat_${Date.now()}`;
@@ -343,6 +501,7 @@ export function ChatPanel({
     setMessages([]);
     setError('');
     setSearchNotice('');
+    setInfoNotice('');
     setShowSavedDrawer(false);
   };
 
@@ -352,6 +511,7 @@ export function ChatPanel({
     setMessages(session.messages);
     setError('');
     setSearchNotice('');
+    setInfoNotice('');
     setShowSavedDrawer(false);
   };
 
@@ -380,28 +540,69 @@ export function ChatPanel({
     setLoading(false);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+
+    if (file.type.startsWith('image/')) {
+      if (file.size > 6_000_000) {
+        setError(t.chat.errorImageTooLarge);
+        return;
+      }
+      try {
+        const processed = await processImageFile(file);
+        setError('');
+        setImageAttachment(processed);
+      } catch {
+        setError(t.chat.errorReadFile);
+      }
+      return;
+    }
+
     if (file.size > 300_000) {
-      setError('Attached file must be under 300 KB.');
+      setError(t.chat.errorFileTooLarge);
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
       if (!content.trim()) {
-        setError('Attached file appears to be empty.');
+        setError(t.chat.errorEmptyFile);
         return;
       }
       setError('');
       setAttachment({ name: file.name, content: content.slice(0, 15_000) });
     };
     reader.onerror = () => {
-      setError('Could not read the selected file.');
+      setError(t.chat.errorReadFile);
     };
     reader.readAsText(file);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        e.preventDefault();
+        if (file.size > 6_000_000) {
+          setError(t.chat.errorImageTooLarge);
+          return;
+        }
+        try {
+          const processed = await processImageFile(file);
+          setError('');
+          setImageAttachment(processed);
+        } catch {
+          setError(t.chat.errorReadFile);
+        }
+        return;
+      }
+    }
   };
 
   const streamChatRequest = async (
@@ -409,8 +610,11 @@ export function ChatPanel({
     userMsg: ChatMessage,
     historySnapshot: ChatMessage[],
     attachedSnapshot: AttachedFile | null,
+    imageSnapshot: AttachedImage | null,
     targetChatId: string,
-    isNewChatSession: boolean
+    isNewChatSession: boolean,
+    overrideFocus?: ChatFocus,
+    overrideThinkMode?: ThinkMode
   ) => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -419,12 +623,19 @@ export function ChatPanel({
     setResearchStatus('');
     setError('');
     setSearchNotice('');
+    setInfoNotice('');
+
+    const effectiveFocus = overrideFocus ?? focus;
+    const effectiveThink = overrideThinkMode ?? thinkMode;
 
     const aiMsgId = `m_${Date.now()}`;
     let finalAiMsg: ChatMessage | null = null;
     let accumulatedText = '';
+    let accumulatedThought = '';
     let finalSources: Array<{ title: string; uri: string }> = [];
     let finalAtafActions: AtafActionRecord[] = [];
+    let finalCouncilNotes: CouncilNote[] = [];
+    let finalFollowUps: string[] = [];
     let currentMood: AiMood = 'neutral';
 
     try {
@@ -440,10 +651,15 @@ export function ChatPanel({
           userName,
           language: langOpt.aiLanguageName,
           webSearch: webSearchEnabled,
-          thinkMode,
+          thinkMode: effectiveThink,
+          focus: effectiveFocus,
           behavior,
           expressionLevel: settings.expressionLevel,
+          memories,
           attachment: attachedSnapshot ?? undefined,
+          imageAttachment: imageSnapshot
+            ? { mimeType: imageSnapshot.mimeType, data: imageSnapshot.data }
+            : undefined,
           atafApps: atafApps.map((a) => ({
             id: a.id,
             name: a.name,
@@ -461,7 +677,7 @@ export function ChatPanel({
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'VEXEL AI request failed.');
+        throw new Error(errData.error || 'VENEX AI request failed.');
       }
 
       const reader = res.body?.getReader();
@@ -471,14 +687,23 @@ export function ChatPanel({
         const fbActions: AtafActionRecord[] = Array.isArray(fallback.atafActions)
           ? fallback.atafActions
           : [];
+        const fbThought = typeof fallback.thought === 'string' ? fallback.thought : '';
+        const fbCouncil: CouncilNote[] = Array.isArray(fallback.councilNotes)
+          ? fallback.councilNotes
+          : [];
+        const fbFollowUps: string[] = Array.isArray(fallback.followUps) ? fallback.followUps : [];
+
         const aiMsg: ChatMessage = {
           id: aiMsgId,
           role: 'model',
           text: fallback.reply,
-          timestamp: new Date().toLocaleTimeString(langOpt.locale, { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatLocalizedTime(new Date(), language),
           sources: Array.isArray(fallback.sources) ? fallback.sources : [],
           ...(fbActions.length > 0 ? { atafActions: fbActions } : {}),
           ...(fbMood !== 'neutral' ? { mood: fbMood } : {}),
+          ...(fbThought ? { thought: fbThought } : {}),
+          ...(fbCouncil.length > 0 ? { councilNotes: fbCouncil } : {}),
+          ...(fbFollowUps.length > 0 ? { followUps: fbFollowUps } : {}),
         };
         finalAiMsg = aiMsg;
         if (fbActions.length > 0) {
@@ -488,10 +713,40 @@ export function ChatPanel({
         setMessages(completed);
         persistSessionUpdate(targetChatId, completed, userMsg.text);
         onLogActivityMinutes(1);
+        const autoCanvas = extractLastHtmlOrSvgBlock(aiMsg.text);
+        if (autoCanvas && (showCanvas || effectiveFocus === 'code')) {
+          setCanvasCode(autoCanvas.code);
+          setCanvasTitle(`${autoCanvas.lang.toUpperCase()} · ${t.canvas.defaultTitle}`);
+          setShowCanvas(true);
+        }
       } else {
         let hasCreatedBubble = false;
+        const bubbleTimestamp = formatLocalizedTime(new Date(), language);
         const decoder = new TextDecoder();
         let buffer = '';
+
+        const syncBubble = () => {
+          finalAiMsg = {
+            id: aiMsgId,
+            role: 'model',
+            text: accumulatedText,
+            timestamp: bubbleTimestamp,
+            sources: finalSources,
+            ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
+            ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
+            ...(accumulatedThought ? { thought: accumulatedThought } : {}),
+            ...(finalCouncilNotes.length > 0 ? { councilNotes: finalCouncilNotes } : {}),
+            ...(finalFollowUps.length > 0 ? { followUps: finalFollowUps } : {}),
+          };
+          if (!hasCreatedBubble) {
+            hasCreatedBubble = true;
+            setMessages((prev) => [...prev, finalAiMsg!]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === aiMsgId ? finalAiMsg! : m))
+            );
+          }
+        };
 
         while (true) {
           const { value, done } = await reader.read();
@@ -499,6 +754,7 @@ export function ChatPanel({
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
           buffer = lines.pop() || '';
+          let dirty = false;
 
           for (const line of lines) {
             if (!line.startsWith('data: ')) continue;
@@ -506,11 +762,14 @@ export function ChatPanel({
             if (!jsonStr) continue;
             const payload = JSON.parse(jsonStr) as {
               chunk?: string;
+              thought?: string;
               status?: string;
               done?: boolean;
               mood?: AiMood;
               sources?: Array<{ title: string; uri: string }>;
               atafActions?: AtafActionRecord[];
+              councilNotes?: CouncilNote[];
+              followUps?: string[];
               searchFallbackNotice?: string;
               error?: string;
             };
@@ -530,73 +789,44 @@ export function ChatPanel({
             if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
               finalAtafActions = payload.atafActions;
             }
-
+            if (Array.isArray(payload.councilNotes) && payload.councilNotes.length > 0) {
+              finalCouncilNotes = payload.councilNotes;
+            }
+            if (Array.isArray(payload.followUps) && payload.followUps.length > 0) {
+              finalFollowUps = payload.followUps;
+            }
+            if (payload.thought) {
+              accumulatedThought += payload.thought;
+              dirty = true;
+            }
             if (payload.chunk) {
               setResearchStatus('');
               accumulatedText += payload.chunk;
-              const ts = new Date().toLocaleTimeString(langOpt.locale, {
-                hour: '2-digit',
-                minute: '2-digit',
-              });
-              finalAiMsg = {
-                id: aiMsgId,
-                role: 'model',
-                text: accumulatedText,
-                timestamp: ts,
-                sources: finalSources,
-                ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
-                ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
-              };
-              if (!hasCreatedBubble) {
-                hasCreatedBubble = true;
-                setMessages((prev) => [...prev, finalAiMsg!]);
-              } else {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === aiMsgId
-                      ? {
-                          ...m,
-                          text: accumulatedText,
-                          ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
-                          ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
-                        }
-                      : m
-                  )
-                );
-              }
+              dirty = true;
             }
 
             if (payload.done) {
-              finalSources = Array.isArray(payload.sources) ? payload.sources : [];
+              finalSources = Array.isArray(payload.sources) ? payload.sources : finalSources;
               if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
                 finalAtafActions = payload.atafActions;
+              }
+              if (Array.isArray(payload.councilNotes) && payload.councilNotes.length > 0) {
+                finalCouncilNotes = payload.councilNotes;
+              }
+              if (Array.isArray(payload.followUps) && payload.followUps.length > 0) {
+                finalFollowUps = payload.followUps;
               }
               if (payload.mood && payload.mood !== 'neutral') {
                 currentMood = payload.mood;
               }
-              if (finalAiMsg) {
-                finalAiMsg = {
-                  ...finalAiMsg,
-                  sources: finalSources,
-                  ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
-                  ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
-                };
-              }
-              if (hasCreatedBubble) {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === aiMsgId
-                      ? {
-                          ...m,
-                          sources: finalSources,
-                          ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
-                          ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
-                        }
-                      : m
-                  )
-                );
+              if (hasCreatedBubble || accumulatedText || finalAtafActions.length > 0) {
+                dirty = true;
               }
             }
+          }
+
+          if (dirty) {
+            syncBubble();
           }
         }
 
@@ -608,6 +838,35 @@ export function ChatPanel({
           persistSessionUpdate(targetChatId, completed, userMsg.text);
           onLogActivityMinutes(1);
           playCompletionDing(settings.completionDing);
+          const autoCanvas = extractLastHtmlOrSvgBlock((finalAiMsg as ChatMessage).text);
+          if (autoCanvas && (showCanvas || effectiveFocus === 'code')) {
+            setCanvasCode(autoCanvas.code);
+            setCanvasTitle(`${autoCanvas.lang.toUpperCase()} · ${t.canvas.defaultTitle}`);
+            setShowCanvas(true);
+          }
+          if (accumulatedText.length >= 220 && finalFollowUps.length === 0) {
+            void fetch('/api/ai/followups', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                question: trimmed,
+                reply: accumulatedText.slice(0, 800),
+                language: langOpt.aiLanguageName,
+                mode,
+              }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data: { followUps?: string[] } | null) => {
+                if (data?.followUps && data.followUps.length > 0) {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === aiMsgId ? { ...m, followUps: data.followUps } : m))
+                  );
+                }
+              })
+              .catch(() => {
+                // ignore background follow-up errors
+              });
+          }
         }
       }
 
@@ -631,7 +890,7 @@ export function ChatPanel({
         return;
       }
       persistSessionUpdate(targetChatId, [...historySnapshot, userMsg], userMsg.text);
-      setError(err instanceof Error ? err.message : 'Unable to reach VEXEL AI.');
+      setError(err instanceof Error ? err.message : 'Unable to reach VENEX AI.');
     } finally {
       abortControllerRef.current = null;
       setResearchStatus('');
@@ -639,11 +898,30 @@ export function ChatPanel({
     }
   };
 
-  const sendMessage = async (textToSend: string) => {
+  const sendMessage = async (
+    textToSend: string,
+    options?: { overrideFocus?: ChatFocus; overrideThinkMode?: ThinkMode }
+  ) => {
     const trimmed = textToSend.trim();
-    if ((!trimmed && !attachment) || loading) return;
+    if ((!trimmed && !attachment && !imageAttachment) || loading) return;
 
-    const effectivePrompt = trimmed || `Analyze the attached file: ${attachment?.name}`;
+    // Inline /remember command support
+    if (trimmed.toLowerCase().startsWith('/remember ')) {
+      const fact = trimmed.slice('/remember '.length).trim();
+      if (fact) {
+        addMemoryFact(fact);
+        setInput('');
+        setInfoNotice(t.chat.rememberedInline(fact));
+        return;
+      }
+    }
+
+    const effectivePrompt =
+      trimmed ||
+      (imageAttachment
+        ? t.chat.imageAttachedFallback
+        : t.chat.fileAttachedFallback(attachment?.name || 'file'));
+
     const displayPrompt = attachment
       ? `${effectivePrompt}\n\n[Attached: ${attachment.name}]`
       : effectivePrompt;
@@ -652,26 +930,32 @@ export function ChatPanel({
       id: `u_${Date.now()}`,
       role: 'user',
       text: displayPrompt,
-      timestamp: new Date().toLocaleTimeString(langOpt.locale, { hour: '2-digit', minute: '2-digit' }),
+      timestamp: formatLocalizedTime(new Date(), language),
+      ...(imageAttachment ? { imageDataUrl: imageAttachment.dataUrl } : {}),
     };
 
     const historySnapshot = [...messages];
     const isNewChat = historySnapshot.length === 0 && !sessions.some((s) => s.id === activeChatId);
     const attachedSnapshot = attachment;
+    const imageSnapshot = imageAttachment;
     const nextMsgs = [...historySnapshot, userMsg];
 
     setMessages(nextMsgs);
     persistSessionUpdate(activeChatId, nextMsgs, displayPrompt);
     setInput('');
     setAttachment(null);
+    setImageAttachment(null);
 
     await streamChatRequest(
       effectivePrompt,
       userMsg,
       historySnapshot,
       attachedSnapshot,
+      imageSnapshot,
       activeChatId,
-      isNewChat
+      isNewChat,
+      options?.overrideFocus,
+      options?.overrideThinkMode
     );
   };
 
@@ -693,7 +977,15 @@ export function ChatPanel({
     const priorHistory = messages.slice(0, actualUserIndex);
     const trimmedMessages = messages.slice(0, actualUserIndex + 1);
     setMessages(trimmedMessages);
-    await streamChatRequest(cleanedPrompt, lastUserMsg, priorHistory, null, activeChatId, false);
+    await streamChatRequest(
+      cleanedPrompt,
+      lastUserMsg,
+      priorHistory,
+      null,
+      null,
+      activeChatId,
+      false
+    );
   };
 
   const handleCopyMessage = (msg: ChatMessage) => {
@@ -704,12 +996,153 @@ export function ChatPanel({
     }, 1500);
   };
 
+  const handleRememberMessage = (msg: ChatMessage) => {
+    const fact = summarizeMemoryFact(msg.text);
+    if (!fact) return;
+    addMemoryFact(fact);
+    setRememberedIds((prev) => ({ ...prev, [msg.id]: true }));
+  };
+
+  const handleEnhancePrompt = async () => {
+    const trimmed = input.trim();
+    if (!trimmed || enhancing || loading) return;
+    setEnhancing(true);
+    setError('');
+    try {
+      const res = await fetch('/api/ai/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: trimmed,
+          mode,
+          focus,
+          language: langOpt.aiLanguageName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t.chat.errorEnhance);
+      const enhancedText =
+        (typeof data.enhancedPrompt === 'string' && data.enhancedPrompt.trim()) ||
+        (typeof data.enhanced === 'string' && data.enhanced.trim()) ||
+        '';
+      if (enhancedText) {
+        setInput(enhancedText);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t.chat.errorEnhance);
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
+  const stopSpeech = () => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMsgId(null);
+  };
+
+  const handleToggleSpeak = async (msg: ChatMessage) => {
+    if (speakingMsgId === msg.id) {
+      stopSpeech();
+      return;
+    }
+    stopSpeech();
+    setSpeakingMsgId(msg.id);
+    setError('');
+    try {
+      const res = await fetch('/api/ai/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: msg.text, mode }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.audioBase64 === 'string' && data.audioBase64) {
+          const mime = data.mimeType || 'audio/wav';
+          const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+          activeAudioRef.current = audio;
+          audio.onended = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+          audio.onerror = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+          await audio.play();
+          return;
+        }
+      }
+      throw new Error('fallback');
+    } catch {
+      // Browser speechSynthesis fallback if neural TTS fails
+      if ('speechSynthesis' in window) {
+        const cleanText = msg.text.replace(/```[\s\S]*?```/g, '').replace(/[*#`]/g, '');
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.lang = langOpt.locale;
+        utter.onend = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+        utter.onerror = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
+        window.speechSynthesis.speak(utter);
+      } else {
+        setSpeakingMsgId(null);
+        setError(t.chat.errorSpeech);
+      }
+    }
+  };
+
+  const handleAskCanvasRefine = (instruction: string) => {
+    const prompt = `Update and improve the following Live Canvas HTML/SVG artifact per this request: "${instruction}"\n\nReturn the full updated \`\`\`html code block so the Live Canvas updates.\n\nCurrent code:\n\`\`\`html\n${canvasCode.slice(0, 8000)}\n\`\`\``;
+    void sendMessage(prompt, { overrideFocus: 'code' });
+  };
+
+  const slashQuery = input.startsWith('/') && !input.includes(' ') ? input.toLowerCase() : '';
+  const slashOptions = [
+    { cmd: '/council', desc: t.chat.councilTitle },
+    { cmd: '/research', desc: t.chat.focuses.research },
+    { cmd: '/compare', desc: t.chat.focuses.compare },
+    { cmd: '/study', desc: t.chat.focuses.study },
+    { cmd: '/code', desc: t.chat.focuses.code },
+    { cmd: '/canvas', desc: t.chat.canvasBtn },
+    { cmd: '/remember ', desc: t.chat.memoryTitle },
+    { cmd: '/chatterchap', desc: t.connect.quickCmds.chatterchap('ATAF') },
+    { cmd: '/janisland', desc: t.connect.quickCmds.janisland },
+  ].filter((opt) => slashQuery && opt.cmd.startsWith(slashQuery));
+
+  const applySlashCommand = (cmd: string) => {
+    if (cmd === '/council') {
+      setThinkMode('council');
+      setInput('');
+    } else if (cmd === '/research') {
+      setFocus('research');
+      setWebSearchEnabled(true);
+      setInput('');
+    } else if (cmd === '/compare') {
+      setFocus('compare');
+      setInput('');
+    } else if (cmd === '/study') {
+      setFocus('study');
+      setInput('');
+    } else if (cmd === '/code') {
+      setFocus('code');
+      setInput('');
+    } else if (cmd === '/canvas') {
+      setShowCanvas((v) => !v);
+      setInput('');
+    } else if (cmd === '/chatterchap') {
+      setInput('your_username text ATAF on ChatterChap ');
+    } else if (cmd === '/janisland') {
+      setInput(t.connect.quickCmds.janisland);
+    } else {
+      setInput(cmd);
+    }
+    textareaRef.current?.focus();
+  };
+
   const modeTitle =
     mode === 'child'
-      ? `${theme.name} Kid-Safe Chat`
+      ? t.chat.childModeTitle(theme.name)
       : mode === 'work'
-      ? 'VEXEL Work Assistant'
-      : `VEXEL AI · ${theme.name}`;
+      ? t.chat.workModeTitle
+      : `VENEX AI · ${theme.name}`;
 
   const lastModelMsgIndex = (() => {
     for (let idx = messages.length - 1; idx >= 0; idx--) {
@@ -726,618 +1159,996 @@ export function ChatPanel({
       : lastModelMsgIndex >= 0
       ? messages[lastModelMsgIndex]?.mood || 'neutral'
       : 'neutral';
-  const headerMoodMeta = getMoodMeta(headerMood);
+  const headerMoodMeta = getMoodMeta(headerMood, language);
 
-  const activePreset = ACTING_PRESETS.find((p) => p.id === behavior.style) || ACTING_PRESETS[0];
+  const activePresetLabel = t.chat.presets[behavior.style]?.label || t.chat.presets.balanced.label;
   const hasCustomBehavior =
     behavior.style !== 'balanced' || behavior.customInstruction.trim().length > 0;
 
   return (
-    <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col h-[680px]`}>
-      {/* Chat Header: Title, Live Clock & Saved Sessions */}
-      <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b ${theme.border}`}>
-        <div className="flex items-center gap-3 min-w-0">
-          {mode === 'child' ? (
-            <MascotAvatar theme={theme} sizeClass="w-10 h-10" mood={headerMood} />
-          ) : (
-            <VexelThunderboltLogo className="w-10 h-10" mood={headerMood} />
-          )}
-          <div className="min-w-0">
-            <h2 className="text-base font-bold font-display truncate">{modeTitle}</h2>
-            <p className={`text-xs truncate ${theme.textSecondary}`}>
-              {mode === 'child'
-                ? t.chat.childSubtitle
-                : mode === 'work'
-                ? t.chat.workSubtitle
-                : t.chat.adultSubtitle}
-              {hasCustomBehavior && (
-                <span className="ml-1.5 font-medium text-blue-500">
-                  · {activePreset.label}
-                </span>
-              )}
-              {headerMoodMeta && (
-                <span className={`ml-1.5 font-medium ${headerMoodMeta.colorClass}`}>
-                  · {headerMoodMeta.label}
-                </span>
-              )}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Live Clock */}
-          {settings.showChatClock && <LiveClock locale={langOpt.locale} theme={theme} />}
-
-          {/* Saved Chats Drawer Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowSavedDrawer((v) => !v);
-              setShowBehaviorDrawer(false);
-            }}
-            className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${
-              showSavedDrawer ? `${theme.accentBg} text-white border-transparent` : `${theme.bgSubtle} ${theme.textSecondary}`
-            } hover:opacity-100 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
-          >
-            <History className="w-3.5 h-3.5" />
-            Saved ({sessions.length})
-          </button>
-
-          {/* New Chat Button */}
-          <button
-            type="button"
-            onClick={handleNewChat}
-            className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            New Chat
-          </button>
-        </div>
-      </div>
-
-      {/* Dedicated AI Controls Bar: Quick / Think Long, Act As, Web Search & Settings (No Sign-In Needed) */}
-      <div className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-2.5 border-b ${theme.border} ${theme.bgSubtle}`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-            Thinking:
-          </span>
-          {/* Quick vs Think Long Toggle */}
-          <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface}`}>
-            <button
-              type="button"
-              onClick={() => setThinkMode('fast')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
-                thinkMode === 'fast'
-                  ? `${theme.accentBg} text-white`
-                  : `${theme.textSecondary} hover:opacity-100`
-              }`}
-              title="Quick answers right away"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              Quick
-            </button>
-            <button
-              type="button"
-              onClick={() => setThinkMode('deep')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
-                thinkMode === 'deep'
-                  ? 'bg-indigo-600 text-white'
-                  : `${theme.textSecondary} hover:opacity-100`
-              }`}
-              title="Think long and reason deeply before answering"
-            >
-              <Brain className="w-3.5 h-3.5" />
-              Think Long
-            </button>
-          </div>
-
-          {/* Act As / AI Behavior Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowBehaviorDrawer((v) => !v);
-              setShowSavedDrawer(false);
-            }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              showBehaviorDrawer || hasCustomBehavior
-                ? `${theme.accentBg} text-white border-transparent`
-                : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
-            }`}
-            title="Choose how VEXEL AI should act"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            {hasCustomBehavior ? `Act: ${activePreset.label}` : 'Act As'}
-          </button>
-
-          {/* Web Search Toggle */}
-          <button
-            type="button"
-            onClick={() => setWebSearchEnabled((v) => !v)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              webSearchEnabled
-                ? 'bg-blue-600 text-white border-blue-600'
-                : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            {webSearchEnabled ? t.chat.webSearchOn : t.chat.webSearchOff}
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
-        >
-          <Settings className="w-3.5 h-3.5 text-blue-500" />
-          Settings
-        </button>
-      </div>
-
-      {/* AI Behavior & Thinking Speed Drawer */}
-      {showBehaviorDrawer && (
-        <div className={`px-5 py-4 border-b ${theme.border} ${theme.bgSubtle} space-y-3`}>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-xs font-bold font-display">How Should VEXEL Act?</h3>
-              <p className={`text-[11px] ${theme.textSecondary}`}>
-                Pick an acting style, write custom rules, and switch between Quick or Think Long.
+    <div className={showCanvas ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch' : 'block'}>
+      <div
+        className={`${
+          showCanvas ? 'lg:col-span-7' : 'w-full'
+        } rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col h-[700px] min-w-0`}
+      >
+        {/* Chat Header: Title, Live Clock & Saved Sessions */}
+        <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b ${theme.border}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            {mode === 'child' ? (
+              <MascotAvatar theme={theme} sizeClass="w-10 h-10" mood={headerMood} />
+            ) : (
+              <VenexThunderboltLogo className="w-10 h-10" mood={headerMood} />
+            )}
+            <div className="min-w-0">
+              <h2 className="text-base font-bold font-display truncate">{modeTitle}</h2>
+              <p className={`text-xs truncate ${theme.textSecondary}`}>
+                {mode === 'child'
+                  ? t.chat.childSubtitle
+                  : mode === 'work'
+                  ? t.chat.workSubtitle
+                  : t.chat.adultSubtitle}
+                {hasCustomBehavior && (
+                  <span className="ml-1.5 font-medium text-blue-500">
+                    · {activePresetLabel}
+                  </span>
+                )}
+                {headerMoodMeta && (
+                  <span className={`ml-1.5 font-medium ${headerMoodMeta.colorClass}`}>
+                    · {headerMoodMeta.label}
+                  </span>
+                )}
               </p>
             </div>
-            <div className="flex items-center gap-3 shrink-0">
-              {hasCustomBehavior && (
-                <button
-                  type="button"
-                  onClick={() => setBehavior(DEFAULT_APP_SETTINGS.behavior)}
-                  className="text-xs font-medium text-blue-500 hover:underline"
-                >
-                  Reset
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowBehaviorDrawer(false)}
-                className={`text-xs ${theme.textSecondary} hover:opacity-100`}
-              >
-                Close
-              </button>
-            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            {ACTING_PRESETS.map((preset) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {settings.showChatClock && <LiveClock language={language} theme={theme} />}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSavedDrawer((v) => !v);
+                setShowBehaviorDrawer(false);
+                setShowMemoryDrawer(false);
+              }}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${
+                showSavedDrawer ? `${theme.accentBg} text-white border-transparent` : `${theme.bgSubtle} ${theme.textSecondary}`
+              } hover:opacity-100 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+            >
+              <History className="w-3.5 h-3.5" />
+              {t.chat.savedBtn(sessions.length)}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNewChat}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              {t.chat.newChat}
+            </button>
+          </div>
+        </div>
+
+        {/* Dedicated AI Controls Bar: Thinking 3-Mode, Focus Lens, Act As, Memory, Canvas, Web Search & Settings */}
+        <div className={`px-5 py-2.5 border-b ${theme.border} ${theme.bgSubtle} space-y-2`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
+                {t.chat.thinkingLabel}
+              </span>
+              <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface}`}>
+                <button
+                  type="button"
+                  onClick={() => setThinkMode('fast')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                    thinkMode === 'fast'
+                      ? `${theme.accentBg} text-white`
+                      : `${theme.textSecondary} hover:opacity-100`
+                  }`}
+                  title={t.chat.quickTitle}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {t.chat.quick}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThinkMode('deep')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                    thinkMode === 'deep'
+                      ? 'bg-indigo-600 text-white'
+                      : `${theme.textSecondary} hover:opacity-100`
+                  }`}
+                  title={t.chat.thinkLongTitle}
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                  {t.chat.thinkLong}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThinkMode('council')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                    thinkMode === 'council'
+                      ? 'bg-emerald-600 text-white'
+                      : `${theme.textSecondary} hover:opacity-100`
+                  }`}
+                  title={t.chat.councilTitle}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  {t.chat.council}
+                </button>
+              </div>
+
               <button
-                key={preset.id}
                 type="button"
-                onClick={() => setBehavior((prev) => ({ ...prev, style: preset.id }))}
-                className={`p-2 rounded-lg border text-left transition-colors ${
-                  behavior.style === preset.id
+                onClick={() => {
+                  setShowBehaviorDrawer((v) => !v);
+                  setShowSavedDrawer(false);
+                  setShowMemoryDrawer(false);
+                }}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showBehaviorDrawer || hasCustomBehavior
                     ? `${theme.accentBg} text-white border-transparent`
                     : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
                 }`}
               >
-                <div className="text-xs font-semibold truncate">{preset.label}</div>
-                <div
-                  className={`text-[10px] line-clamp-2 ${
-                    behavior.style === preset.id ? 'text-white/85' : theme.textSecondary
-                  }`}
-                >
-                  {preset.hint}
-                </div>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                {hasCustomBehavior ? `${t.chat.actPrefix} ${activePresetLabel}` : t.chat.actAs}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMemoryDrawer((v) => !v);
+                  setShowSavedDrawer(false);
+                  setShowBehaviorDrawer(false);
+                }}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showMemoryDrawer || memories.length > 0
+                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                }`}
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                {t.chat.memoryBtn(memories.length)}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCanvas((v) => !v)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showCanvas
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                }`}
+              >
+                <LayoutPanelLeft className="w-3.5 h-3.5" />
+                {t.chat.canvasBtn}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setWebSearchEnabled((v) => !v)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  webSearchEnabled
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                {webSearchEnabled ? t.chat.webSearchOn : t.chat.webSearchOff}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+            >
+              <Settings className="w-3.5 h-3.5 text-blue-500" />
+              {t.nav.settings}
+            </button>
+          </div>
+
+          {/* Focus Lens Selector */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1 mr-1 ${theme.textSecondary}`}>
+              <Compass className="w-3 h-3 text-blue-500" />
+              {t.chat.focusLabel}
+            </span>
+            {FOCUS_OPTIONS.map((fOpt) => (
+              <button
+                key={fOpt}
+                type="button"
+                onClick={() => setFocus(fOpt)}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  focus === fOpt
+                    ? `${theme.accentBg} text-white border-transparent`
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100`
+                }`}
+              >
+                {t.chat.focuses[fOpt]}
               </button>
             ))}
           </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              maxLength={400}
-              value={behavior.customInstruction}
-              onChange={(e) =>
-                setBehavior((prev) => ({ ...prev, customInstruction: e.target.value }))
-              }
-              placeholder="Custom rule (optional): e.g., Act like a basketball coach, or reply in 3 short bullets..."
-              className={`flex-1 px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
-            />
-          </div>
         </div>
-      )}
 
-      {/* Saved Chats Drawer */}
-      {showSavedDrawer && (
-        <div className={`px-5 py-3 border-b ${theme.border} ${theme.bgSubtle} space-y-2 max-h-48 overflow-y-auto`}>
-          <div className="flex items-center justify-between">
-            <span className={`text-xs font-semibold ${theme.textSecondary}`}>
-              Saved Chats ({cloudUid ? 'Saved locally & to cloud' : 'Saved locally'})
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowSavedDrawer(false)}
-              className={`text-xs ${theme.textSecondary} hover:opacity-100`}
-            >
-              Close
-            </button>
-          </div>
-          {sessions.length === 0 ? (
-            <p className={`text-xs ${theme.textSecondary}`}>
-              Your conversations are saved automatically as soon as you send a message.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  onClick={() => handleSelectSession(s)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') handleSelectSession(s);
-                  }}
-                  className={`p-2.5 rounded-lg border text-left cursor-pointer flex items-center justify-between gap-2 transition-colors ${
-                    s.id === activeChatId
-                      ? 'border-blue-500 ring-1 ring-blue-500/40'
-                      : theme.border
-                  } ${theme.bgSurface}`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">{s.title}</div>
-                    <div className={`text-[10px] ${theme.textSecondary}`}>
-                      {s.messages.length} msgs
-                    </div>
-                  </div>
+        {/* AI Behavior Drawer */}
+        {showBehaviorDrawer && (
+          <div className={`px-5 py-4 border-b ${theme.border} ${theme.bgSubtle} space-y-3`}>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-bold font-display">{t.chat.howActTitle}</h3>
+                <p className={`text-[11px] ${theme.textSecondary}`}>{t.chat.howActDesc}</p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {hasCustomBehavior && (
                   <button
                     type="button"
-                    onClick={(e) => handleDeleteSession(e, s.id)}
-                    aria-label="Delete saved chat"
-                    className="p-1 text-red-400 hover:text-red-300 shrink-0"
+                    onClick={() => setBehavior(DEFAULT_APP_SETTINGS.behavior)}
+                    className="text-xs font-medium text-blue-500 hover:underline"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {t.common.reset}
                   </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
-            {mode === 'child' ? (
-              <MascotAvatar theme={theme} sizeClass="w-20 h-20" />
-            ) : (
-              <VexelThunderboltLogo className="w-14 h-14" />
-            )}
-            <div className="space-y-1">
-              <h3 className="text-lg font-bold font-display">{t.chat.heyUser(userName)}</h3>
-              <p className={`text-sm ${theme.textSecondary}`}>
-                {mode === 'child'
-                  ? t.chat.childEmptyDesc(theme.name)
-                  : mode === 'work'
-                  ? t.chat.workEmptyDesc
-                  : t.chat.adultEmptyDesc}
-              </p>
-            </div>
-            <div className="w-full space-y-2 pt-2">
-              {t.chat.prompts[mode].map((prompt) => (
+                )}
                 <button
-                  key={prompt}
                   type="button"
-                  onClick={() => void sendMessage(prompt)}
-                  className={`w-full text-left px-4 py-2.5 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} hover:opacity-90 transition-opacity`}
+                  onClick={() => setShowBehaviorDrawer(false)}
+                  className={`text-xs ${theme.textSecondary} hover:opacity-100`}
                 >
-                  {prompt}
+                  {t.common.close}
                 </button>
-              ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {PRESET_IDS.map((presetId) => {
+                const preset = t.chat.presets[presetId];
+                return (
+                  <button
+                    key={presetId}
+                    type="button"
+                    onClick={() => setBehavior((prev) => ({ ...prev, style: presetId }))}
+                    className={`p-2 rounded-lg border text-left transition-colors ${
+                      behavior.style === presetId
+                        ? `${theme.accentBg} text-white border-transparent`
+                        : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
+                    }`}
+                  >
+                    <div className="text-xs font-semibold truncate">{preset.label}</div>
+                    <div
+                      className={`text-[10px] line-clamp-2 ${
+                        behavior.style === presetId ? 'text-white/85' : theme.textSecondary
+                      }`}
+                    >
+                      {preset.hint}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                maxLength={400}
+                value={behavior.customInstruction}
+                onChange={(e) =>
+                  setBehavior((prev) => ({ ...prev, customInstruction: e.target.value }))
+                }
+                placeholder={t.chat.customRulePlaceholder}
+                className={`flex-1 px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
+              />
             </div>
           </div>
-        ) : (
-          messages.map((msg, idx) => (
-            <div key={msg.id} className="space-y-1.5">
-              <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`max-w-[85%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
-                    msg.role === 'user'
-                      ? `${theme.accentBg} text-white whitespace-pre-wrap`
-                      : `${theme.bgSubtle} border ${theme.border} ${theme.textPrimary}`
-                  }`}
+        )}
+
+        {/* Persistent Memory Bank Drawer */}
+        {showMemoryDrawer && (
+          <div className={`px-5 py-3.5 border-b ${theme.border} ${theme.bgSubtle} space-y-2.5 max-h-56 overflow-y-auto`}>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold font-display">{t.chat.memoryTitle}</h3>
+                <p className={`text-[11px] ${theme.textSecondary}`}>{t.chat.memoryDesc}</p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {memories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAllMemories}
+                    className="text-xs font-medium text-red-400 hover:underline"
+                  >
+                    {t.chat.memoryClearAll}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowMemoryDrawer(false)}
+                  className={`text-xs ${theme.textSecondary} hover:opacity-100`}
                 >
-                  {msg.role === 'model' ? (
-                    <RichMessage text={msg.text} theme={theme} />
-                  ) : (
-                    <p>{msg.text}</p>
-                  )}
+                  {t.common.close}
+                </button>
+              </div>
+            </div>
 
-                  {msg.atafActions && msg.atafActions.length > 0 && (
-                    <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-2`}>
-                      {msg.atafActions.map((act) => {
-                        const safeLaunch = normalizeSafeHttpUrl(act.launchUrl);
-                        const statusLabel =
-                          act.status === 'sent_live'
-                            ? 'Sent Live'
-                            : act.status === 'queued_handoff'
-                            ? 'Ready to Send'
-                            : act.status === 'synced_read'
-                            ? 'Synced'
-                            : 'Needs Sync';
-                        const statusCls =
-                          act.status === 'sent_live' || act.status === 'synced_read'
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                            : act.status === 'queued_handoff'
-                            ? 'border-blue-500/40 bg-blue-500/10 text-blue-400'
-                            : 'border-amber-500/40 bg-amber-500/10 text-amber-400';
-                        return (
-                          <div
-                            key={act.id}
-                            className={`rounded-lg border ${theme.border} ${theme.bgSurface} p-3 space-y-2 text-xs`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <Link2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                                <span className="font-bold font-display">{act.appName}</span>
-                                <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusCls}`}>
-                                  {statusLabel}
-                                </span>
-                              </div>
-                              {act.recipient && (
-                                <span className={theme.textSecondary}>To: {act.recipient}</span>
-                              )}
-                            </div>
-                            <p className={theme.textSecondary}>{act.summary}</p>
-                            {act.payload && act.actionType === 'send_message' && (
-                              <div className={`px-2.5 py-1.5 rounded border ${theme.border} ${theme.bgSubtle} font-medium break-words`}>
-                                &ldquo;{act.payload}&rdquo;
-                              </div>
-                            )}
-                            <div className="flex flex-wrap items-center gap-2">
-                              {safeLaunch && (
-                                <a
-                                  href={safeLaunch}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1`}
-                                >
-                                  Open {act.appName}
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                              {act.payload && act.actionType === 'send_message' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard?.writeText(act.payload);
-                                    setCopiedAtafId(act.id);
-                                    window.setTimeout(() => {
-                                      setCopiedAtafId((curr) => (curr === act.id ? null : curr));
-                                    }, 1500);
-                                  }}
-                                  className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
-                                >
-                                  {copiedAtafId === act.id ? (
-                                    <Check className="w-3 h-3 text-emerald-500" />
-                                  ) : (
-                                    <Copy className="w-3 h-3" />
-                                  )}
-                                  {copiedAtafId === act.id ? 'Copied' : 'Copy Text'}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={onOpenConnectHub}
-                                className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
-                              >
-                                <Link2 className="w-3 h-3 text-blue-500" />
-                                ATAF Connect
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                maxLength={220}
+                value={memoryDraft}
+                onChange={(e) => setMemoryDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && memoryDraft.trim()) {
+                    e.preventDefault();
+                    addMemoryFact(memoryDraft);
+                    setMemoryDraft('');
+                  }
+                }}
+                placeholder={t.chat.memoryPlaceholder}
+                className={`flex-1 px-3 py-1.5 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
+              />
+              <button
+                type="button"
+                disabled={!memoryDraft.trim()}
+                onClick={() => {
+                  addMemoryFact(memoryDraft);
+                  setMemoryDraft('');
+                }}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50 ${theme.accentBg} text-white whitespace-nowrap`}
+              >
+                {t.chat.memoryAdd}
+              </button>
+            </div>
 
-                  {msg.sources && msg.sources.length > 0 && (
-                    <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-1.5`}>
-                      <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
-                        {t.chat.webSources} ({msg.sources.slice(0, 8).length})
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        {msg.sources.slice(0, 8).map((src, i) => (
-                          <a
-                            key={`${src.uri}-${i}`}
-                            href={src.uri}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs text-blue-500 hover:underline inline-flex items-center gap-1.5 truncate"
-                          >
-                            <span className="font-mono text-[10px] opacity-75 shrink-0">[{i + 1}]</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{src.title}</span>
-                          </a>
-                        ))}
+            {memories.length === 0 ? (
+              <p className={`text-xs ${theme.textSecondary}`}>{t.chat.memoryEmpty}</p>
+            ) : (
+              <div className="space-y-1.5">
+                {memories.map((fact, idx) => (
+                  <div
+                    key={`${fact}-${idx}`}
+                    className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border ${theme.border} ${theme.bgSurface} text-xs`}
+                  >
+                    <span className="truncate">{fact}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeMemoryFact(idx)}
+                      aria-label={t.common.remove}
+                      className="text-red-400 hover:text-red-300 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Saved Chats Drawer */}
+        {showSavedDrawer && (
+          <div className={`px-5 py-3 border-b ${theme.border} ${theme.bgSubtle} space-y-2 max-h-48 overflow-y-auto`}>
+            <div className="flex items-center justify-between">
+              <span className={`text-xs font-semibold ${theme.textSecondary}`}>
+                {t.chat.savedChatsHeader(cloudUid ? t.chat.savedCloudLocal : t.chat.savedLocalOnly)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowSavedDrawer(false)}
+                className={`text-xs ${theme.textSecondary} hover:opacity-100`}
+              >
+                {t.common.close}
+              </button>
+            </div>
+            {sessions.length === 0 ? (
+              <p className={`text-xs ${theme.textSecondary}`}>{t.chat.savedEmpty}</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => handleSelectSession(s)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') handleSelectSession(s);
+                    }}
+                    className={`p-2.5 rounded-lg border text-left cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                      s.id === activeChatId
+                        ? 'border-blue-500 ring-1 ring-blue-500/40'
+                        : theme.border
+                    } ${theme.bgSurface}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{s.title}</div>
+                      <div className={`text-[10px] ${theme.textSecondary}`}>
+                        {t.chat.msgsCount(s.messages.length)}
                       </div>
                     </div>
-                  )}
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteSession(e, s.id)}
+                      aria-label={t.chat.deleteSavedChat}
+                      className="p-1 text-red-400 hover:text-red-300 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
-                  <div className="flex items-center justify-between gap-4 mt-2 pt-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-[11px] opacity-65 font-mono tabular-nums">
-                        {msg.timestamp}
-                      </span>
-                      {settings.expressionLevel !== 'minimal' && msg.role === 'model' && msg.mood && msg.mood !== 'neutral' && (() => {
-                        const moodMeta = getMoodMeta(msg.mood);
-                        return moodMeta ? (
-                          <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${moodMeta.colorClass}`}>
-                            <ExpressionFaceIcon mood={msg.mood} className="w-3.5 h-3.5" />
-                            <span>{moodMeta.label}</span>
-                          </span>
-                        ) : null;
-                      })()}
-                    </div>
-                    {msg.role === 'model' && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMessage(msg)}
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
-                        >
-                          {copiedMsgId === msg.id ? (
-                            <Check className="w-3 h-3 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                          {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
-                        </button>
-                        {idx === lastModelMsgIndex && !loading && (
+        {/* Messages Area */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
+              {mode === 'child' ? (
+                <MascotAvatar theme={theme} sizeClass="w-20 h-20" />
+              ) : (
+                <VenexThunderboltLogo className="w-14 h-14" />
+              )}
+              <div className="space-y-1">
+                <h3 className="text-lg font-bold font-display">{t.chat.heyUser(userName)}</h3>
+                <p className={`text-sm ${theme.textSecondary}`}>
+                  {mode === 'child'
+                    ? t.chat.childEmptyDesc(theme.name)
+                    : mode === 'work'
+                    ? t.chat.workEmptyDesc
+                    : t.chat.adultEmptyDesc}
+                </p>
+              </div>
+              <div className="w-full space-y-2 pt-2">
+                {t.chat.prompts[mode].map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => void sendMessage(prompt)}
+                    className={`w-full text-left px-4 py-2.5 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} hover:opacity-90 transition-opacity`}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg, idx) => {
+              const isThoughtOpen = Boolean(openThoughtIds[msg.id]);
+              const isCouncilOpen = Boolean(openCouncilIds[msg.id]);
+              const followUps = msg.followUps && msg.followUps.length > 0 ? msg.followUps : null;
+
+              return (
+                <div key={msg.id} className="space-y-1.5">
+                  <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div
+                      className={`max-w-[88%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                        msg.role === 'user'
+                          ? `${theme.accentBg} text-white whitespace-pre-wrap`
+                          : `${theme.bgSubtle} border ${theme.border} ${theme.textPrimary}`
+                      }`}
+                    >
+                      {msg.imageDataUrl && (
+                        <div className="mb-2.5">
+                          <img
+                            src={msg.imageDataUrl}
+                            alt="Uploaded visual context"
+                            className="max-h-56 rounded-lg border border-white/20 object-contain"
+                          />
+                        </div>
+                      )}
+
+                      {/* Reasoning Trace Collapsible */}
+                      {msg.role === 'model' && msg.thought && (
+                        <div className={`mb-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} overflow-hidden`}>
                           <button
                             type="button"
-                            onClick={() => void handleRegenerate()}
-                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                            onClick={() =>
+                              setOpenThoughtIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                            }
+                            className={`w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold ${theme.textSecondary} hover:opacity-100`}
                           >
-                            <RefreshCw className="w-3 h-3" />
-                            Retry
+                            <span className="inline-flex items-center gap-1.5">
+                              <Brain className="w-3.5 h-3.5 text-indigo-400" />
+                              {t.chat.reasoningTrace}
+                            </span>
+                            {isThoughtOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
                           </button>
+                          {isThoughtOpen && (
+                            <div
+                              className={`px-3 py-2 border-t ${theme.border} text-xs whitespace-pre-wrap leading-relaxed ${theme.textSecondary}`}
+                            >
+                              {msg.thought}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 3-Specialist AI Council Drawer */}
+                      {msg.role === 'model' && msg.councilNotes && msg.councilNotes.length > 0 && (
+                        <div className={`mb-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/5 overflow-hidden`}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenCouncilIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                            }
+                            className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold text-emerald-500"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Users className="w-3.5 h-3.5" />
+                              {t.chat.councilTitleBadge} · {t.chat.councilSpecialists(msg.councilNotes.length)}
+                            </span>
+                            {isCouncilOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {isCouncilOpen && (
+                            <div className={`p-2.5 border-t border-emerald-500/25 grid grid-cols-1 md:grid-cols-3 gap-2`}>
+                              {msg.councilNotes.map((note, ni) => (
+                                <div
+                                  key={`${note.role}-${ni}`}
+                                  className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} text-[11px] space-y-1`}
+                                >
+                                  <div className="font-bold font-display text-emerald-500">
+                                    {note.role}
+                                  </div>
+                                  <p className={`leading-relaxed ${theme.textSecondary}`}>{note.keyPoint}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {msg.role === 'model' ? (
+                        <RichMessage
+                          text={msg.text}
+                          theme={theme}
+                          sources={msg.sources}
+                          language={language}
+                          onOpenCanvas={handleOpenCanvas}
+                        />
+                      ) : (
+                        <p>{msg.text}</p>
+                      )}
+
+                      {msg.atafActions && msg.atafActions.length > 0 && (
+                        <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-2`}>
+                          {msg.atafActions.map((act) => {
+                            const safeLaunch = normalizeSafeHttpUrl(act.launchUrl);
+                            const statusLabel =
+                              act.status === 'sent_live'
+                                ? t.chat.sentLive
+                                : act.status === 'queued_handoff'
+                                ? t.chat.readyToSend
+                                : act.status === 'synced_read'
+                                ? t.chat.synced
+                                : t.chat.needsSync;
+                            const statusCls =
+                              act.status === 'sent_live' || act.status === 'synced_read'
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                                : act.status === 'queued_handoff'
+                                ? 'border-blue-500/40 bg-blue-500/10 text-blue-400'
+                                : 'border-amber-500/40 bg-amber-500/10 text-amber-400';
+                            return (
+                              <div
+                                key={act.id}
+                                className={`rounded-lg border ${theme.border} ${theme.bgSurface} p-3 space-y-2 text-xs`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <Link2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                    <span className="font-bold font-display">{act.appName}</span>
+                                    <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusCls}`}>
+                                      {statusLabel}
+                                    </span>
+                                  </div>
+                                </div>
+                                {act.actionType === 'send_message' && (
+                                  <div className={`rounded border ${theme.border} ${theme.bgSubtle} px-2.5 py-2 space-y-1`}>
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                                      <span>
+                                        <span className={theme.textSecondary}>{t.chat.fromLabel}</span>{' '}
+                                        <span className="font-semibold">{act.sender || 'guest'}</span>
+                                      </span>
+                                      <span>
+                                        <span className={theme.textSecondary}>{t.chat.toLabel}</span>{' '}
+                                        <span className="font-semibold">{act.recipient || 'Friend'}</span>
+                                      </span>
+                                    </div>
+                                    {act.payload && (
+                                      <div className="font-medium break-words">
+                                        &ldquo;{act.payload}&rdquo;
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                <p className={theme.textSecondary}>{act.summary}</p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {safeLaunch && (
+                                    <a
+                                      href={safeLaunch}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`px-3 py-1.5 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1`}
+                                    >
+                                      {t.chat.openApp(act.appName)}
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  {act.payload && act.actionType === 'send_message' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard?.writeText(act.payload);
+                                        setCopiedAtafId(act.id);
+                                        window.setTimeout(() => {
+                                          setCopiedAtafId((curr) => (curr === act.id ? null : curr));
+                                        }, 1500);
+                                      }}
+                                      className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
+                                    >
+                                      {copiedAtafId === act.id ? (
+                                        <Check className="w-3 h-3 text-emerald-500" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                      {copiedAtafId === act.id ? t.common.copied : t.chat.copyText}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={onOpenConnectHub}
+                                    className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
+                                  >
+                                    <Link2 className="w-3 h-3 text-blue-500" />
+                                    {t.chat.atafConnect}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {msg.sources && msg.sources.length > 0 && (
+                        <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-1.5`}>
+                          <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
+                            {t.chat.webSources} ({msg.sources.slice(0, 8).length})
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            {msg.sources.slice(0, 8).map((src, i) => (
+                              <a
+                                key={`${src.uri}-${i}`}
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-blue-500 hover:underline inline-flex items-center gap-1.5 truncate"
+                              >
+                                <span className="font-mono text-[10px] opacity-75 shrink-0">[{i + 1}]</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{src.title}</span>
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-2 pt-1">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-[11px] opacity-65 font-mono tabular-nums">
+                            {msg.timestamp}
+                          </span>
+                          {settings.expressionLevel !== 'minimal' &&
+                            msg.role === 'model' &&
+                            msg.mood &&
+                            msg.mood !== 'neutral' &&
+                            (() => {
+                              const moodMeta = getMoodMeta(msg.mood, language);
+                              return moodMeta ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${moodMeta.colorClass}`}
+                                >
+                                  <ExpressionFaceIcon mood={msg.mood} className="w-3.5 h-3.5" />
+                                  <span>{moodMeta.label}</span>
+                                </span>
+                              ) : null;
+                            })()}
+                        </div>
+                        {msg.role === 'model' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleSpeak(msg)}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                                speakingMsgId === msg.id ? 'text-blue-500 border-blue-500/50' : theme.textSecondary
+                              } hover:opacity-100 inline-flex items-center gap-1`}
+                            >
+                              <Volume2 className="w-3 h-3" />
+                              {speakingMsgId === msg.id ? t.chat.stopAudio : t.chat.listen}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRememberMessage(msg)}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                                rememberedIds[msg.id] ? 'text-amber-500 border-amber-500/40' : theme.textSecondary
+                              } hover:opacity-100 inline-flex items-center gap-1`}
+                            >
+                              <Bookmark className="w-3 h-3" />
+                              {rememberedIds[msg.id] ? t.chat.remembered : t.chat.remember}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMessage(msg)}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {copiedMsgId === msg.id ? t.common.copied : t.common.copy}
+                            </button>
+
+                            {idx === lastModelMsgIndex && !loading && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRegenerate()}
+                                className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                {t.common.retry}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
+                    </div>
                   </div>
-                </div>
-              </div>
 
-              {idx === lastModelMsgIndex && !loading && (
-                <div className="flex flex-wrap items-center gap-2 pl-1">
-                  {[
-                    { label: 'Simpler', prompt: 'Explain that more simply in plain terms.' },
-                    { label: 'Go deeper', prompt: 'Go deeper with key details, edge cases, and examples.' },
-                    {
-                      label: 'Make table / code',
-                      prompt: 'Summarize that clearly as a structured comparison table or runnable code example.',
-                    },
-                  ].map((action) => (
-                    <button
-                      key={action.label}
-                      type="button"
-                      onClick={() => void sendMessage(action.prompt)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 transition-opacity`}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
+                  {idx === lastModelMsgIndex && !loading && (
+                    <div className="flex flex-wrap items-center gap-2 pl-1">
+                      {(followUps
+                        ? followUps.map((q) => ({ label: q, prompt: q, isSmart: true }))
+                        : [
+                            { label: t.chat.simpler, prompt: t.chat.simplerPrompt, isSmart: false },
+                            { label: t.chat.goDeeper, prompt: t.chat.goDeeperPrompt, isSmart: false },
+                            {
+                              label: t.chat.makeTableCode,
+                              prompt: t.chat.makeTableCodePrompt,
+                              isSmart: false,
+                            },
+                          ]
+                      ).map((action) => (
+                        <button
+                          key={action.label}
+                          type="button"
+                          onClick={() => void sendMessage(action.prompt)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 transition-opacity inline-flex items-center gap-1.5`}
+                        >
+                          {action.isSmart && <Lightbulb className="w-3 h-3 text-amber-400 shrink-0" />}
+                          <span>{action.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+          {loading && (
+            <div className="flex justify-start">
+              <div className={`px-4 py-3 rounded-xl border ${theme.border} ${theme.bgSubtle} text-xs ${theme.textSecondary}`}>
+                {researchStatus
+                  ? researchStatus
+                  : thinkMode === 'council'
+                  ? t.chat.councilTitle
+                  : thinkMode === 'deep'
+                  ? t.chat.thinkingDeep
+                  : webSearchEnabled
+                  ? t.chat.searchingThinking
+                  : t.chat.thinking}
+              </div>
+            </div>
+          )}
+          {searchNotice && (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 text-xs">
+              {searchNotice}
+            </div>
+          )}
+          {infoNotice && (
+            <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-xs">
+              {infoNotice}
+            </div>
+          )}
+          {error && (
+            <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs">
+              {error}
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {/* Input Area */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage(input);
+          }}
+          className={`p-4 border-t ${theme.border} space-y-2 relative`}
+        >
+          {/* Slash Commands Popover */}
+          {slashOptions.length > 0 && (
+            <div
+              className={`rounded-xl border ${theme.border} ${theme.bgSubtle} shadow-lg p-2 space-y-1`}
+            >
+              <div className="flex items-center justify-between px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-70">
+                <span>{t.chat.slashCommandsTitle}</span>
+                <span>{t.chat.slashHint}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                {slashOptions.map((opt) => (
+                  <button
+                    key={opt.cmd}
+                    type="button"
+                    onClick={() => applySlashCommand(opt.cmd)}
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs ${theme.bgSubtle} hover:opacity-90`}
+                  >
+                    <span className="font-mono font-bold text-blue-500">{opt.cmd}</span>
+                    <span className={`text-[11px] truncate ${theme.textSecondary}`}>{opt.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(attachment || imageAttachment) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {attachment && (
+                <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs`}>
+                  <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span className="font-mono truncate max-w-[220px]">{attachment.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachment(null)}
+                    aria-label={t.chat.removeFile}
+                    className="text-red-400 hover:text-red-300"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+              {imageAttachment && (
+                <div className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs`}>
+                  <img
+                    src={imageAttachment.dataUrl}
+                    alt={imageAttachment.name}
+                    className="w-7 h-7 rounded object-cover"
+                  />
+                  <span className="font-mono truncate max-w-[180px]">{imageAttachment.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setImageAttachment(null)}
+                    aria-label={t.chat.removeImage}
+                    className="text-red-400 hover:text-red-300"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
             </div>
-          ))
-        )}
-        {loading && (
-          <div className="flex justify-start">
-            <div className={`px-4 py-3 rounded-xl border ${theme.border} ${theme.bgSubtle} text-xs ${theme.textSecondary}`}>
-              {researchStatus
-                ? researchStatus
-                : thinkMode === 'deep'
-                ? 'Thinking long and deep...'
-                : webSearchEnabled
-                ? t.chat.searchingThinking
-                : t.chat.thinking}
-            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.txt,.md,.json,.ts,.tsx,.js,.jsx,.py,.sql,.csv,.html,.css,.log"
+              onChange={(e) => void handleFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => fileInputRef.current?.click()}
+              title={t.chat.attachTooltip}
+              className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 disabled:opacity-50 shrink-0 transition-opacity`}
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+
+            {input.trim().length > 2 && !loading && (
+              <button
+                type="button"
+                disabled={enhancing}
+                onClick={() => void handleEnhancePrompt()}
+                title={t.chat.enhanceTooltip}
+                className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-blue-500 hover:opacity-100 disabled:opacity-50 shrink-0 transition-opacity`}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+            )}
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => void handlePaste(e)}
+              onKeyDown={(e) => {
+                if (e.key === 'Tab' && slashOptions.length > 0) {
+                  e.preventDefault();
+                  applySlashCommand(slashOptions[0].cmd);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (slashOptions.length > 0 && input.trim() === slashQuery) {
+                    applySlashCommand(slashOptions[0].cmd);
+                  } else {
+                    void sendMessage(input);
+                  }
+                }
+              }}
+              placeholder={
+                enhancing
+                  ? t.chat.enhancing
+                  : mode === 'child'
+                  ? t.chat.childPlaceholder(theme.name)
+                  : mode === 'work'
+                  ? t.chat.workPlaceholder
+                  : t.chat.adultPlaceholder
+              }
+              className={`flex-1 min-w-0 px-4 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none max-h-[140px] leading-snug`}
+            />
+
+            {loading ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                {t.common.stop}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim() && !attachment && !imageAttachment}
+                className={`px-4 py-2.5 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors`}
+              >
+                <Send className="w-4 h-4" />
+                {t.chat.send}
+              </button>
+            )}
           </div>
-        )}
-        {searchNotice && (
-          <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 text-xs">
-            {searchNotice}
-          </div>
-        )}
-        {error && (
-          <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs">
-            {error}
-          </div>
-        )}
-        <div ref={endRef} />
+        </form>
       </div>
 
-      {/* Input Area */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage(input);
-        }}
-        className={`p-4 border-t ${theme.border} space-y-2`}
-      >
-        {attachment && (
-          <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs`}>
-            <Paperclip className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-            <span className="font-mono truncate max-w-[240px]">{attachment.name}</span>
-            <button
-              type="button"
-              onClick={() => setAttachment(null)}
-              aria-label="Remove attached file"
-              className="text-red-400 hover:text-red-300"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        <div className="flex items-end gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".txt,.md,.json,.ts,.tsx,.js,.jsx,.py,.sql,.csv,.html,.css,.log"
-            onChange={handleFileChange}
-            className="hidden"
+      {/* Split-Screen Live Canvas */}
+      {showCanvas && (
+        <div className="lg:col-span-5 h-[700px] min-w-0">
+          <LiveCanvasPanel
+            code={canvasCode}
+            title={canvasTitle}
+            theme={theme}
+            language={language}
+            onChangeCode={setCanvasCode}
+            onClose={() => setShowCanvas(false)}
+            onAskAiEdit={handleAskCanvasRefine}
+            busy={loading}
           />
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => fileInputRef.current?.click()}
-            title="Attach text or code file (max 300 KB)"
-            className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 disabled:opacity-50 shrink-0 transition-opacity`}
-          >
-            <Paperclip className="w-4 h-4" />
-          </button>
-
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void sendMessage(input);
-              }
-            }}
-            placeholder={
-              mode === 'child'
-                ? t.chat.childPlaceholder(theme.name)
-                : mode === 'work'
-                ? t.chat.workPlaceholder
-                : t.chat.adultPlaceholder
-            }
-            className={`flex-1 px-4 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none max-h-[140px] leading-snug`}
-          />
-
-          {loading ? (
-            <button
-              type="button"
-              onClick={handleStop}
-              className="px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              Stop
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!input.trim() && !attachment}
-              className={`px-4 py-2.5 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors`}
-            >
-              <Send className="w-4 h-4" />
-              {t.chat.send}
-            </button>
-          )}
         </div>
-      </form>
+      )}
     </div>
   );
 }

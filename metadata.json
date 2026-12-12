@@ -1,6 +1,6 @@
 {
-  "name": "VEXEL AI by ATAF",
-  "description": "VEXEL AI by ATAF — Adaptive AI companion with Roast Studio, leveled Tic-Tac-Toe, Chess, and Connect Four, Child & Adult themes, Family Safety Controls, and Work Mode.",
+  "name": "VENEX AI by ATAF",
+  "description": "VENEX AI by ATAF — Adaptive AI companion with Roast Studio, leveled Tic-Tac-Toe, Chess, and Connect Four, Child & Adult themes, Family Safety Controls, and Work Mode.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

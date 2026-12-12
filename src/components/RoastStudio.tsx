@@ -73,7 +73,7 @@ export function RoastStudio({
       }
 
       const generated = {
-        headline: data.headline || 'VEXEL Roast',
+        headline: data.headline || t.roast.title,
         roast: data.roast,
         spice: (data.effectiveSpice || effectiveSpice) as RoastSpice,
         target: target.trim(),
@@ -100,17 +100,17 @@ export function RoastStudio({
 
   const availableSpices: Array<{ id: RoastSpice; label: string }> =
     mode === 'child'
-      ? [{ id: 'kid-safe', label: 'Kid-Safe Silly' }]
+      ? [{ id: 'kid-safe', label: t.roast.spices['kid-safe'] }]
       : mode === 'work'
       ? [
-          { id: 'work-banter', label: 'Office Banter' },
-          { id: 'playful', label: 'Playful Tease' },
+          { id: 'work-banter', label: t.roast.spices['work-banter'] },
+          { id: 'playful', label: t.roast.spices['playful-work'] || t.roast.spices.playful },
         ]
       : [
-          { id: 'playful', label: 'Playful Burn' },
-          { id: 'savage', label: 'Savage' },
-          { id: 'work-banter', label: 'Office Banter' },
-          { id: 'kid-safe', label: 'Kid-Safe Silly' },
+          { id: 'playful', label: t.roast.spices.playful },
+          { id: 'savage', label: t.roast.spices.savage },
+          { id: 'work-banter', label: t.roast.spices['work-banter'] },
+          { id: 'kid-safe', label: t.roast.spices['kid-safe'] },
         ];
 
   return (
@@ -135,17 +135,15 @@ export function RoastStudio({
           <div className="p-5 rounded-lg border border-amber-500/40 bg-amber-500/10 space-y-2">
             <div className="flex items-center gap-2 text-amber-400 font-semibold text-sm">
               <ShieldAlert className="w-4 h-4 shrink-0" />
-              Roast Studio Paused by Parent
+              {t.roast.pausedTitle}
             </div>
-            <p className={`text-xs ${theme.textSecondary}`}>
-              A parent in your Family Group has temporarily turned off the Roast Generator for this child profile. Ask a parent in Family Safety to enable Kid-Safe Roasts.
-            </p>
+            <p className={`text-xs ${theme.textSecondary}`}>{t.roast.pausedDesc}</p>
           </div>
         ) : (
           <form onSubmit={generateRoast} className="space-y-4">
             <div>
               <label className={`block text-xs font-semibold mb-1.5 ${theme.textSecondary}`}>
-                Who or what should VEXEL roast?
+                {t.roast.targetLabel}
               </label>
               <input
                 type="text"
@@ -154,9 +152,7 @@ export function RoastStudio({
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 placeholder={
-                  mode === 'child'
-                    ? 'e.g., My messy backpack, burnt pancakes, or Jim'
-                    : 'e.g., My friend Alex, Monday standups, or my chess skills'
+                  mode === 'child' ? t.roast.targetChildPlaceholder : t.roast.targetAdultPlaceholder
                 }
                 className={`w-full px-4 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               />
@@ -164,21 +160,21 @@ export function RoastStudio({
 
             <div>
               <label className={`block text-xs font-semibold mb-1.5 ${theme.textSecondary}`}>
-                Fun detail or context (optional)
+                {t.roast.contextLabel}
               </label>
               <input
                 type="text"
                 maxLength={180}
                 value={context}
                 onChange={(e) => setContext(e.target.value)}
-                placeholder="e.g., Always forgets their umbrella, loses at Tic-Tac-Toe..."
+                placeholder={t.roast.contextPlaceholder}
                 className={`w-full px-4 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               />
             </div>
 
             <div className="space-y-1.5">
               <span className={`block text-xs font-semibold ${theme.textSecondary}`}>
-                Spice Level
+                {t.roast.spiceLabel}
               </span>
               <div className="flex flex-wrap gap-2">
                 {availableSpices.map((opt) => (
@@ -218,15 +214,19 @@ export function RoastStudio({
           <div className={`p-5 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-3`}>
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-medium opacity-75">
-                {currentRoast.target} · {currentRoast.spice}
+                {currentRoast.target} · {t.roast.spices[currentRoast.spice] || currentRoast.spice}
               </div>
               <button
                 type="button"
                 onClick={() => copyText('current', `${currentRoast.headline}: ${currentRoast.roast}`)}
                 className={`px-2.5 py-1 text-xs rounded-md border ${theme.border} ${theme.bgSurface} flex items-center gap-1 whitespace-nowrap shrink-0`}
               >
-                {copiedId === 'current' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedId === 'current' ? 'Copied' : 'Copy'}
+                {copiedId === 'current' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedId === 'current' ? t.common.copied : t.common.copy}
               </button>
             </div>
             <h3 className="text-base font-bold font-display">{currentRoast.headline}</h3>
@@ -254,13 +254,13 @@ export function RoastStudio({
               <div key={item.id} className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} space-y-2`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className={`text-xs ${theme.textSecondary} truncate`}>
-                    {item.target} · {item.spice}
+                    {item.target} · {t.roast.spices[item.spice] || item.spice}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => copyText(item.id, item.text)}
-                      aria-label="Copy roast"
+                      aria-label={t.common.copy}
                       className={`p-1.5 rounded-md border ${theme.border} ${theme.bgSurface}`}
                     >
                       {copiedId === item.id ? (
@@ -272,7 +272,7 @@ export function RoastStudio({
                     <button
                       type="button"
                       onClick={() => onDeleteRoast(item.id)}
-                      aria-label="Delete roast"
+                      aria-label={t.common.remove}
                       className={`p-1.5 rounded-md border ${theme.border} ${theme.bgSurface} text-red-500`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />

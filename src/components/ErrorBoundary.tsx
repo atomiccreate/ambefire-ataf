@@ -20,7 +20,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('VEXEL AI ErrorBoundary:', error, errorInfo);
+    console.error('VENEX AI ErrorBoundary:', error, errorInfo);
   }
 
   public render() {
@@ -38,7 +38,7 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div className="min-h-screen bg-[#090E1A] text-slate-100 flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-4">
-            <h2 className="text-xl font-bold font-display">Something interrupted VEXEL AI</h2>
+            <h2 className="text-xl font-bold font-display">Something interrupted VENEX AI</h2>
             <p className="text-sm text-slate-300 leading-relaxed break-words">{friendly}</p>
             <button
               type="button"

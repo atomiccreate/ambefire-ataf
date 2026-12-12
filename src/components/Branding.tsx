@@ -1,22 +1,27 @@
 import React from 'react';
-import { AiMood, ThemeDefinition } from '../types';
+import { AiMood, AppLanguage, ThemeDefinition } from '../types';
+import { getTranslations } from '../i18n';
 
-export function getMoodMeta(mood?: AiMood): { label: string; colorClass: string } | null {
+export function getMoodMeta(
+  mood?: AiMood,
+  language: AppLanguage = 'en'
+): { label: string; colorClass: string } | null {
+  const moods = getTranslations(language).moods;
   switch (mood) {
     case 'happy':
-      return { label: 'Happy', colorClass: 'text-emerald-500' };
+      return { label: moods.happy, colorClass: 'text-emerald-500' };
     case 'excited':
-      return { label: 'Excited', colorClass: 'text-amber-500' };
+      return { label: moods.excited, colorClass: 'text-amber-500' };
     case 'curious':
-      return { label: 'Curious', colorClass: 'text-sky-500' };
+      return { label: moods.curious, colorClass: 'text-sky-500' };
     case 'playful':
-      return { label: 'Playful', colorClass: 'text-fuchsia-500' };
+      return { label: moods.playful, colorClass: 'text-fuchsia-500' };
     case 'empathetic':
-      return { label: 'Empathetic', colorClass: 'text-rose-400' };
+      return { label: moods.empathetic, colorClass: 'text-rose-400' };
     case 'proud':
-      return { label: 'Proud', colorClass: 'text-blue-500' };
+      return { label: moods.proud, colorClass: 'text-blue-500' };
     case 'thinking':
-      return { label: 'Thinking', colorClass: 'text-indigo-400' };
+      return { label: moods.thinking, colorClass: 'text-indigo-400' };
     default:
       return null;
   }
@@ -24,7 +29,7 @@ export function getMoodMeta(mood?: AiMood): { label: string; colorClass: string 
 
 function getExprAnimClass(mood?: AiMood): string {
   if (!mood || mood === 'neutral') return '';
-  return `vexel-expr-${mood}`;
+  return `venex-expr-${mood}`;
 }
 
 export function ExpressionFaceIcon({
@@ -111,7 +116,7 @@ export function ExpressionFaceIcon({
   );
 }
 
-export function VexelThunderboltLogo({
+export function VenexThunderboltLogo({
   className = 'w-8 h-8',
   mood = 'neutral',
 }: {
@@ -126,7 +131,7 @@ export function VexelThunderboltLogo({
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         className={className}
-        aria-label="VEXEL AI Thunderbolt Logo"
+        aria-label="VENEX AI Thunderbolt Logo"
       >
         <rect width="48" height="48" rx="12" fill="#0B1120" />
         <rect x="1.5" y="1.5" width="45" height="45" rx="10.5" stroke="#1E293B" strokeWidth="1.5" />
@@ -308,7 +313,7 @@ export function MascotAvatar({
         background: `linear-gradient(135deg, ${theme.swatchPrimary}, ${theme.swatchSecondary})`,
       }}
     >
-      <VexelThunderboltLogo className="w-3/4 h-3/4" mood={mood} />
+      <VenexThunderboltLogo className="w-3/4 h-3/4" mood={mood} />
     </div>
   );
 }

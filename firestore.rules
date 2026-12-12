@@ -111,7 +111,7 @@ service cloud.firestore {
             && data.keys().hasOnly(['id', 'ownerUid', 'gameType', 'level', 'result', 'movesCount', 'createdAt'])
             && isValidId(data.id) && data.id == gid
             && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
-            && data.gameType in ['tictactoe', 'chess', 'connect4']
+            && data.gameType in ['tictactoe', 'chess', 'connect4', 'battleship', 'checkers', 'reversi']
             && data.level in ['easy', 'medium', 'hard']
             && data.result in ['win', 'loss', 'draw']
             && data.movesCount is int && data.movesCount >= 0 && data.movesCount <= 500

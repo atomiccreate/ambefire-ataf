@@ -15,12 +15,14 @@ import {
   UserCheck,
   Settings,
 } from 'lucide-react';
-import { AppSection, RoastSpice, ThemeDefinition } from '../types';
-import { MascotAvatar, VexelThunderboltLogo } from './Branding';
+import { AppLanguage, AppSection, RoastSpice, ThemeDefinition } from '../types';
+import { getTranslations } from '../i18n';
+import { MascotAvatar, VenexThunderboltLogo } from './Branding';
 
 interface GuestFeaturePreviewProps {
   section: AppSection;
   theme: ThemeDefinition;
+  language?: AppLanguage;
   onSignIn: () => void;
   onOpenSettings: () => void;
   onGoToChat: () => void;
@@ -33,7 +35,7 @@ const SAMPLE_FILES: Array<{ path: string; code: string }> = [
 
 def main():
     store = TaskStore()
-    store.add("Build VEXEL AI workflow", priority="high")
+    store.add("Build VENEX AI workflow", priority="high")
     store.add("Test custom multi-file export", priority="medium")
     print(store.summary())
 
@@ -78,58 +80,31 @@ const SAMPLE_ROASTS: Record<RoastSpice, { title: string; text: string }> = {
 export function GuestFeaturePreview({
   section,
   theme,
+  language = 'en',
   onSignIn,
   onOpenSettings,
   onGoToChat,
 }: GuestFeaturePreviewProps) {
   const [previewFileIdx, setPreviewFileIdx] = useState(0);
   const [previewSpice, setPreviewSpice] = useState<RoastSpice>('playful');
-  const [previewGame, setPreviewGame] = useState<'tictactoe' | 'chess' | 'connect4'>('tictactoe');
+  const [previewGame, setPreviewGame] = useState<'battleship' | 'tictactoe' | 'chess' | 'connect4'>('battleship');
 
-  const meta = {
-    code: {
-      icon: Code2,
-      title: 'Code Studio Preview',
-      desc: 'Generate any number of files in any language you type, with Quick or Think Long reasoning.',
-    },
-    roasts: {
-      icon: Flame,
-      title: 'Roast Studio Preview',
-      desc: 'Pick spice levels from kid-safe cartoon jokes to sharp comedy roasts and save your favorites.',
-    },
-    games: {
-      icon: Gamepad2,
-      title: 'Games Arena Preview',
-      desc: 'Challenge VEXEL AI at Tic-Tac-Toe, Chess, and Connect Four with Easy, Medium, and Hard AI.',
-    },
-    work: {
-      icon: Briefcase,
-      title: 'Work Mode Preview',
-      desc: 'Draft executive briefs, project plans, emails, and technical specs with custom AI acting styles.',
-    },
-    family: {
-      icon: ShieldCheck,
-      title: 'Family Safety Preview',
-      desc: 'Create parent-managed groups, enforce Kid-Safe Child Mode under 18, and set daily limits.',
-    },
-    connect: {
-      icon: Sparkles,
-      title: 'ATAF Connect',
-      desc: 'Already unlocked for Guests.',
-    },
-    chat: {
-      icon: Sparkles,
-      title: 'AI Chat',
-      desc: 'Already unlocked for Guests.',
-    },
-    themes: {
-      icon: Sparkles,
-      title: 'Themes',
-      desc: 'Already unlocked for Guests.',
-    },
-  }[section];
+  const t = getTranslations(language);
 
-  const Icon = meta.icon;
+  const iconMap = {
+    code: Code2,
+    roasts: Flame,
+    games: Gamepad2,
+    work: Briefcase,
+    family: ShieldCheck,
+    connect: Sparkles,
+    chat: Sparkles,
+    themes: Sparkles,
+  };
+
+  const Icon = iconMap[section];
+  const title = t.preview.titles[section];
+  const desc = t.preview.descs[section];
 
   return (
     <div className="space-y-5">
@@ -141,15 +116,13 @@ export function GuestFeaturePreview({
           </div>
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold font-display">{meta.title}</h2>
+              <h2 className="text-lg font-bold font-display">{title}</h2>
               <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`}>
-                Sign-In Required to Run & Save
+                {t.preview.signInRequired}
               </span>
             </div>
-            <p className={`text-sm ${theme.textSecondary}`}>{meta.desc}</p>
-            <p className={`text-xs ${theme.textSecondary}`}>
-              Good news: <strong>AI Chat</strong>, <strong>Quick / Think Long</strong>, <strong>Act As</strong>, <strong>Themes</strong>, and <strong>Settings</strong> already work right now as a Guest without signing in.
-            </p>
+            <p className={`text-sm ${theme.textSecondary}`}>{desc}</p>
+            <p className={`text-xs ${theme.textSecondary}`}>{t.preview.guestGoodNews}</p>
           </div>
         </div>
 
@@ -160,7 +133,7 @@ export function GuestFeaturePreview({
             className={`px-4 py-2.5 text-xs font-semibold rounded-lg ${theme.accentBg} ${theme.accentHover} text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap`}
           >
             <UserCheck className="w-4 h-4" />
-            Sign In / Create Account
+            {t.preview.signInCreateBtn}
           </button>
           <button
             type="button"
@@ -168,14 +141,14 @@ export function GuestFeaturePreview({
             className={`px-3.5 py-2.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} inline-flex items-center gap-1.5 whitespace-nowrap`}
           >
             <Settings className="w-3.5 h-3.5" />
-            Open Settings
+            {t.preview.openSettingsBtn}
           </button>
           <button
             type="button"
             onClick={onGoToChat}
             className={`px-3.5 py-2.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 whitespace-nowrap`}
           >
-            Back to AI Chat
+            {t.preview.backToChatBtn}
           </button>
         </div>
       </div>
@@ -185,11 +158,9 @@ export function GuestFeaturePreview({
         <div className={`px-5 py-3 border-b ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-2`}>
           <div className="flex items-center gap-2 text-xs font-semibold">
             <Icon className="w-4 h-4 text-blue-500" />
-            <span>Interactive Guest Preview</span>
+            <span>{t.preview.interactivePreview}</span>
           </div>
-          <span className={`text-[11px] ${theme.textSecondary}`}>
-            Explore the layout below — sign in to unlock live generation
-          </span>
+          <span className={`text-[11px] ${theme.textSecondary}`}>{t.preview.exploreHint}</span>
         </div>
 
         <div className="p-6">
@@ -197,19 +168,29 @@ export function GuestFeaturePreview({
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>Custom Language</div>
-                  <div className="text-sm font-bold mt-0.5">Python (or any language you type)</div>
+                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
+                    {t.preview.codeLangLabel}
+                  </div>
+                  <div className="text-sm font-bold mt-0.5">{t.preview.codeLangVal}</div>
                 </div>
                 <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>File Count</div>
-                  <div className="text-sm font-bold mt-0.5">You choose exact # of files</div>
+                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
+                    {t.preview.codeFilesLabel}
+                  </div>
+                  <div className="text-sm font-bold mt-0.5">{t.preview.codeFilesVal}</div>
                 </div>
                 <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>Thinking & Style</div>
+                  <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
+                    {t.preview.codeStyleLabel}
+                  </div>
                   <div className="text-sm font-bold mt-0.5 flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1"><Zap className="w-3.5 h-3.5 text-blue-500" /> Quick</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Zap className="w-3.5 h-3.5 text-blue-500" /> {t.chat.quick}
+                    </span>
                     <span>/</span>
-                    <span className="inline-flex items-center gap-1"><Brain className="w-3.5 h-3.5 text-indigo-500" /> Think Long</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Brain className="w-3.5 h-3.5 text-indigo-500" /> {t.chat.thinkLong}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -238,7 +219,7 @@ export function GuestFeaturePreview({
                     onClick={onSignIn}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md ${theme.accentBg} text-white`}
                   >
-                    Sign In to Generate Code
+                    {t.preview.signInGenCode}
                   </button>
                 </div>
                 <pre className={`p-4 text-xs font-mono overflow-x-auto leading-relaxed ${theme.bgPage}`}>
@@ -256,13 +237,13 @@ export function GuestFeaturePreview({
                     key={spice}
                     type="button"
                     onClick={() => setPreviewSpice(spice)}
-                    className={`px-3 py-2 text-xs font-semibold rounded-lg border capitalize transition-colors ${
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
                       previewSpice === spice
                         ? `${theme.accentBg} text-white border-transparent`
                         : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
                     }`}
                   >
-                    {spice.replace('-', ' ')}
+                    {t.roast.spices[spice]}
                   </button>
                 ))}
               </div>
@@ -270,7 +251,7 @@ export function GuestFeaturePreview({
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="text-base font-bold font-display">{SAMPLE_ROASTS[previewSpice].title}</h3>
                   <span className={`text-[11px] font-semibold uppercase ${theme.textSecondary}`}>
-                    Sample Roast
+                    {t.preview.sampleRoastBadge}
                   </span>
                 </div>
                 <p className="text-sm leading-relaxed">{SAMPLE_ROASTS[previewSpice].text}</p>
@@ -280,7 +261,7 @@ export function GuestFeaturePreview({
                     onClick={onSignIn}
                     className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
                   >
-                    Sign In to Roast Anything
+                    {t.preview.signInRoast}
                   </button>
                 </div>
               </div>
@@ -290,12 +271,13 @@ export function GuestFeaturePreview({
           {section === 'games' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {(
                     [
-                      { id: 'tictactoe', label: 'Tic-Tac-Toe' },
-                      { id: 'chess', label: 'Chess' },
-                      { id: 'connect4', label: 'Connect Four' },
+                      { id: 'battleship', label: t.games.names.battleship },
+                      { id: 'chess', label: t.games.names.chess },
+                      { id: 'connect4', label: t.games.names.connect4 },
+                      { id: 'tictactoe', label: t.games.names.tictactoe },
                     ] as const
                   ).map((g) => (
                     <button
@@ -315,12 +297,38 @@ export function GuestFeaturePreview({
                 <div className="flex items-center gap-2">
                   <MascotAvatar theme={theme} sizeClass="w-9 h-9" mood="playful" />
                   <div className={`px-3 py-1.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs`}>
-                    "Ready for a match! Sign in to play Easy, Medium, or Hard."
+                    {t.preview.gamesBubble}
                   </div>
                 </div>
               </div>
 
               <div className={`rounded-xl border ${theme.border} ${theme.bgSubtle} p-6 flex flex-col sm:flex-row items-center justify-between gap-6`}>
+                {previewGame === 'battleship' && (
+                  <div className="grid grid-cols-5 gap-1.5 p-3 rounded-xl bg-[#0A192F] border border-cyan-500/35 w-44 shrink-0">
+                    {[
+                      'miss', '', '', 'hit', 'hit',
+                      '', 'ship', '', '', '',
+                      '', 'ship', 'miss', '', '',
+                      '', '', '', 'hit', '',
+                      'miss', '', '', '', '',
+                    ].map((cell, i) => (
+                      <div
+                        key={i}
+                        className={`h-6 rounded border flex items-center justify-center ${
+                          cell === 'hit'
+                            ? 'bg-red-600/80 border-orange-400'
+                            : cell === 'ship'
+                            ? 'bg-slate-500 border-slate-300'
+                            : cell === 'miss'
+                            ? 'bg-slate-800 border-slate-700'
+                            : 'bg-[#0F2942] border-cyan-500/25'
+                        }`}
+                      >
+                        {cell === 'miss' && <span className="w-1.5 h-1.5 rounded-full bg-cyan-300/70" />}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {previewGame === 'tictactoe' && (
                   <div className="grid grid-cols-3 gap-2 w-40 shrink-0">
                     {['X', 'O', '', 'O', 'X', '', '', '', 'X'].map((cell, i) => (
@@ -372,21 +380,17 @@ export function GuestFeaturePreview({
                 )}
                 <div className="space-y-3 flex-1">
                   <h3 className="text-base font-bold font-display">
-                    {previewGame === 'tictactoe'
-                      ? 'Leveled Tic-Tac-Toe'
-                      : previewGame === 'chess'
-                      ? 'Full Rules Chess vs VEXEL AI'
-                      : 'Connect Four Arcade'}
+                    {t.preview.gameTitles[previewGame]}
                   </h3>
                   <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
-                    Includes live sound effects (toggleable in Settings), AI expressions on wins/moves, match history saved to your account, and Kid-Safe supervision options.
+                    {t.preview.gamesExtraDesc}
                   </p>
                   <button
                     type="button"
                     onClick={onSignIn}
                     className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
                   >
-                    Sign In to Play
+                    {t.preview.signInPlay}
                   </button>
                 </div>
               </div>
@@ -398,29 +402,28 @@ export function GuestFeaturePreview({
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2.5`}>
                 <div className="flex items-center gap-2 text-xs font-bold">
                   <SlidersHorizontal className="w-4 h-4 text-blue-500" />
-                  Work Tools & Controls
+                  {t.preview.workToolsTitle}
                 </div>
                 <ul className={`text-xs space-y-1.5 ${theme.textSecondary}`}>
-                  <li>• Executive Briefs, Emails, Project Roadmaps & Spec Reviews</li>
-                  <li>• Toggle between Quick drafts or Think Long deep strategy</li>
-                  <li>• Custom Act As persona rules (e.g. "Act as Staff PM")</li>
-                  <li>• Attach text/spec files directly for analysis</li>
+                  {t.preview.workBullets.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
                 </ul>
               </div>
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2.5`}>
                 <div className="flex items-center gap-2 text-xs font-bold">
-                  <VexelThunderboltLogo className="w-4 h-4" />
-                  Sample Executive Brief Output
+                  <VenexThunderboltLogo className="w-4 h-4" />
+                  {t.preview.sampleBriefTitle}
                 </div>
                 <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
-                  <strong>Q3 Launch Readiness:</strong> Core API latency dropped 42%. Remaining blocker: complete user-acceptance review by Thursday 4 PM.
+                  {t.preview.sampleBriefBody}
                 </p>
                 <button
                   type="button"
                   onClick={onSignIn}
                   className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
                 >
-                  Sign In for Work Mode
+                  {t.preview.signInWork}
                 </button>
               </div>
             </div>
@@ -430,20 +433,20 @@ export function GuestFeaturePreview({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold font-display">Child Profile Example (Age 11)</span>
-                  <span className="text-[11px] font-semibold text-emerald-500">Child Mode Active</span>
+                  <span className="text-sm font-bold font-display">{t.preview.childProfileExample}</span>
+                  <span className="text-[11px] font-semibold text-emerald-500">
+                    {t.preview.childModeActive}
+                  </span>
                 </div>
-                <p className={`text-xs ${theme.textSecondary}`}>
-                  Automatically locks into Kid-Safe AI, blocks Work Mode, restricts Roasts to G-rated jokes, and allows parent game & time-limit rules until turning 18.
-                </p>
+                <p className={`text-xs ${theme.textSecondary}`}>{t.preview.childProfileDesc}</p>
               </div>
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-3`}>
                 <div className="flex items-center justify-between text-xs">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
                     <Clock className="w-3.5 h-3.5 text-blue-500" />
-                    Daily Screen Limit
+                    {t.preview.dailyScreenLimit}
                   </span>
-                  <span className="font-mono font-bold">25 / 60 min</span>
+                  <span className="font-mono font-bold">{t.preview.screenLimitSample}</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-black/20 overflow-hidden">
                   <div className="h-full w-2/5 bg-blue-500 rounded-full" />
@@ -453,7 +456,7 @@ export function GuestFeaturePreview({
                   onClick={onSignIn}
                   className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
                 >
-                  Sign In to Create Family Group
+                  {t.preview.signInFamily}
                 </button>
               </div>
             </div>

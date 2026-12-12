@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, UserPlus, Trash2, Lock, Unlock, Sparkles, Briefcase } from 'lucide-react';
-import { FamilyGroup, FamilyMember, ThemeDefinition } from '../types';
+import { AppLanguage, FamilyGroup, FamilyMember, ThemeDefinition } from '../types';
 import {
   ADULT_THEMES,
   KID_THEMES,
@@ -9,6 +9,7 @@ import {
   getDefaultBirthDateForAge,
   getThemeById,
 } from '../themes';
+import { getTranslations } from '../i18n';
 import { MascotAvatar } from './Branding';
 
 interface FamilySafetyHubProps {
@@ -17,6 +18,7 @@ interface FamilySafetyHubProps {
   isVerifiedCloudUser: boolean;
   userUid: string;
   userName: string;
+  language?: AppLanguage;
   familyGroup: FamilyGroup | null;
   members: FamilyMember[];
   onCreateFamily: (familyName: string) => Promise<void>;
@@ -41,6 +43,7 @@ export function FamilySafetyHub({
   isVerifiedCloudUser,
   userUid,
   userName,
+  language = 'en',
   familyGroup,
   members,
   onCreateFamily,
@@ -51,7 +54,8 @@ export function FamilySafetyHub({
   onSimulateTurn18,
   onOpenAuth,
 }: FamilySafetyHubProps) {
-  const [familyName, setFamilyName] = useState(`${userName}'s Family`);
+  const t = getTranslations(language);
+  const [familyName, setFamilyName] = useState(`${userName} ${t.family.defaultFamilySuffix}`);
   const [memberType, setMemberType] = useState<'child' | 'adult'>('child');
   const [memberName, setMemberName] = useState('');
   const [memberAge, setMemberAge] = useState(10);
@@ -117,25 +121,21 @@ export function FamilySafetyHub({
         <div className="flex items-center gap-3">
           <ShieldCheck className="w-7 h-7 text-emerald-500 shrink-0" />
           <div>
-            <h2 className="text-xl font-bold font-display">Child Safety Mode Active</h2>
-            <p className={`text-sm ${theme.textSecondary}`}>
-              Family Group controls are managed by an adult (18+). When you turn 18, VEXEL automatically upgrades your account and theme to Adult Mode.
-            </p>
+            <h2 className="text-xl font-bold font-display">{t.family.childActiveTitle}</h2>
+            <p className={`text-sm ${theme.textSecondary}`}>{t.family.childActiveDesc}</p>
           </div>
         </div>
         <div className={`p-4 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}>
           <div className="text-xs space-y-1">
-            <p className="font-semibold">Want to test the 18th Birthday Age Check upgrade?</p>
-            <p className={theme.textSecondary}>
-              Simulates turning 18 and switches your account from Kid themes to Adult themes.
-            </p>
+            <p className="font-semibold">{t.family.test18Title}</p>
+            <p className={theme.textSecondary}>{t.family.test18Desc}</p>
           </div>
           <button
             type="button"
             onClick={onSimulateTurn18}
             className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0"
           >
-            Simulate Turning 18
+            {t.family.simulate18Btn}
           </button>
         </div>
       </div>
@@ -147,10 +147,8 @@ export function FamilySafetyHub({
       {/* Header Summary */}
       <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-6 flex flex-wrap items-center justify-between gap-4`}>
         <div className="space-y-1">
-          <h2 className="text-xl font-bold font-display">Family Safety Groups & Member Profiles</h2>
-          <p className={`text-sm ${theme.textSecondary}`}>
-            Add both children and adults (18+) to your Family Group, lock Child Mode for minors, and customize themes, games, and daily time limits.
-          </p>
+          <h2 className="text-xl font-bold font-display">{t.family.headerTitle}</h2>
+          <p className={`text-sm ${theme.textSecondary}`}>{t.family.headerDesc}</p>
         </div>
         {!isVerifiedCloudUser && (
           <button
@@ -158,7 +156,7 @@ export function FamilySafetyHub({
             onClick={onOpenAuth}
             className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0"
           >
-            Sign in with Google for Cloud Family Sync
+            {t.family.googleSyncBtn}
           </button>
         )}
       </div>
@@ -168,13 +166,11 @@ export function FamilySafetyHub({
           onSubmit={handleCreate}
           className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-6 max-w-xl space-y-4`}
         >
-          <h3 className="text-lg font-bold font-display">Create Your Family Group</h3>
-          <p className={`text-xs ${theme.textSecondary}`}>
-            Adults (18+) can create a family group to add both children and other adults with tailored modes, themes, and controls.
-          </p>
+          <h3 className="text-lg font-bold font-display">{t.family.createTitle}</h3>
+          <p className={`text-xs ${theme.textSecondary}`}>{t.family.createDesc}</p>
           <div>
             <label className={`block text-xs font-semibold mb-1.5 ${theme.textSecondary}`}>
-              Family Group Name
+              {t.family.groupNameLabel}
             </label>
             <input
               type="text"
@@ -190,7 +186,7 @@ export function FamilySafetyHub({
             disabled={busy}
             className={`px-5 py-2.5 text-sm font-semibold rounded-lg ${theme.accentBg} ${theme.accentHover} text-white`}
           >
-            {busy ? 'Creating...' : 'Create Family Group'}
+            {busy ? t.family.creatingBtn : t.family.createBtn}
           </button>
         </form>
       ) : (
@@ -201,7 +197,7 @@ export function FamilySafetyHub({
               <div>
                 <h3 className="text-base font-bold font-display">{familyGroup.name}</h3>
                 <p className={`text-xs font-mono ${theme.textSecondary}`}>
-                  Code: {familyGroup.inviteCode} · Owner ID: {userUid.slice(0, 8)}
+                  {t.family.codeLabel} {familyGroup.inviteCode} · {t.family.ownerIdLabel} {userUid.slice(0, 8)}
                 </p>
               </div>
               <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
@@ -209,7 +205,7 @@ export function FamilySafetyHub({
 
             <form onSubmit={handleAddMember} className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h4 className="text-sm font-bold">Add Family Member</h4>
+                <h4 className="text-sm font-bold">{t.family.addMemberTitle}</h4>
               </div>
 
               {/* Member Type Selector: Child vs Adult */}
@@ -223,7 +219,7 @@ export function FamilySafetyHub({
                       : `${theme.textSecondary} hover:opacity-100`
                   }`}
                 >
-                  Child (Under 18)
+                  {t.family.childUnder18}
                 </button>
                 <button
                   type="button"
@@ -234,13 +230,13 @@ export function FamilySafetyHub({
                       : `${theme.textSecondary} hover:opacity-100`
                   }`}
                 >
-                  Adult (18+)
+                  {t.family.adult18Plus}
                 </button>
               </div>
 
               <div>
                 <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
-                  {memberType === 'adult' ? 'Adult Name' : 'Child Name'}
+                  {memberType === 'adult' ? t.family.adultName : t.family.childName}
                 </label>
                 <input
                   type="text"
@@ -248,7 +244,7 @@ export function FamilySafetyHub({
                   maxLength={80}
                   value={memberName}
                   onChange={(e) => setMemberName(e.target.value)}
-                  placeholder={memberType === 'adult' ? 'e.g., Jordan' : 'e.g., Maya'}
+                  placeholder={memberType === 'adult' ? 'Jordan' : 'Maya'}
                   className={`w-full px-3 py-2 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle}`}
                 />
               </div>
@@ -256,7 +252,7 @@ export function FamilySafetyHub({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
-                    {memberType === 'adult' ? 'Adult Age (18+)' : 'Child Age'}
+                    {memberType === 'adult' ? t.family.adultAge : t.family.childAge}
                   </label>
                   <input
                     type="number"
@@ -268,7 +264,9 @@ export function FamilySafetyHub({
                   />
                 </div>
                 <div>
-                  <label className={`block text-xs mb-1 ${theme.textSecondary}`}>Daily Limit (mins)</label>
+                  <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
+                    {t.family.dailyLimitMins}
+                  </label>
                   <input
                     type="number"
                     min={15}
@@ -283,16 +281,16 @@ export function FamilySafetyHub({
 
               <div>
                 <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
-                  {memberType === 'adult' ? 'Starter Adult Theme' : 'Starter Kid Theme'}
+                  {memberType === 'adult' ? t.family.starterAdultTheme : t.family.starterKidTheme}
                 </label>
                 <select
                   value={memberThemeId}
                   onChange={(e) => setMemberThemeId(e.target.value)}
                   className={`w-full px-3 py-2 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle}`}
                 >
-                  {themeChoices.map((t) => (
-                    <option key={t.id} value={t.id} className="bg-slate-900 text-white">
-                      {t.name}
+                  {themeChoices.map((th) => (
+                    <option key={th.id} value={th.id} className="bg-slate-900 text-white">
+                      {th.name}
                     </option>
                   ))}
                 </select>
@@ -300,13 +298,13 @@ export function FamilySafetyHub({
 
               <div>
                 <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
-                  Optional Member Account UID (if linking a separate login)
+                  {t.family.optionalUid}
                 </label>
                 <input
                   type="text"
                   value={memberUidInput}
                   onChange={(e) => setMemberUidInput(e.target.value)}
-                  placeholder="Leave blank to manage in this group"
+                  placeholder={t.family.optionalUidPlaceholder}
                   className={`w-full px-3 py-2 text-xs font-mono rounded-lg border ${theme.border} ${theme.bgSubtle}`}
                 />
               </div>
@@ -317,18 +315,16 @@ export function FamilySafetyHub({
                 className={`w-full py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} text-white text-sm font-semibold flex items-center justify-center gap-2`}
               >
                 <UserPlus className="w-4 h-4" />
-                {memberType === 'adult' ? 'Add Adult Member' : 'Add Child Profile'}
+                {memberType === 'adult' ? t.family.addAdultBtn : t.family.addChildBtn}
               </button>
             </form>
           </div>
 
-          {/* Member Control Cards (Children & Adults) */}
+          {/* Member Control Cards */}
           <div className="lg:col-span-7 space-y-4">
             {members.length === 0 ? (
               <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-8 text-center`}>
-                <p className={`text-sm ${theme.textSecondary}`}>
-                  No family members added yet. Add a child or adult profile on the left.
-                </p>
+                <p className={`text-sm ${theme.textSecondary}`}>{t.family.noMembers}</p>
               </div>
             ) : (
               members.map((member) => {
@@ -353,11 +349,12 @@ export function FamilySafetyHub({
                                   : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                               }`}
                             >
-                              {isAdultMember ? 'Adult (18+)' : 'Child'}
+                              {isAdultMember ? t.family.adult18Plus : t.modes.child}
                             </span>
                           </div>
                           <p className={`text-xs ${theme.textSecondary}`}>
-                            Age {age} · Theme: {memberTheme.name} · Used {member.minutesUsedToday}/{member.dailyLimitMinutes} mins
+                            {t.family.ageLabel} {age} · {t.family.themeLabel} {memberTheme.name} ·{' '}
+                            {t.family.usedLabel} {member.minutesUsedToday}/{member.dailyLimitMinutes}m
                           </p>
                         </div>
                       </div>
@@ -371,12 +368,12 @@ export function FamilySafetyHub({
                               : 'bg-emerald-600 hover:bg-emerald-500'
                           }`}
                         >
-                          {isAdultMember ? 'Switch to Adult View' : 'Switch to Child View'}
+                          {isAdultMember ? t.family.switchAdultView : t.family.switchChildView}
                         </button>
                         <button
                           type="button"
                           onClick={() => onRemoveMember(member.memberId)}
-                          aria-label={`Remove ${member.displayName}`}
+                          aria-label={`${t.common.remove} ${member.displayName}`}
                           className={`p-2 rounded-lg border ${theme.border} text-red-500 hover:bg-red-500/10`}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -400,9 +397,9 @@ export function FamilySafetyHub({
                             ) : (
                               <Unlock className="w-3.5 h-3.5 text-amber-500" />
                             )}
-                            Child Mode Lock
+                            {t.family.childModeLock}
                           </span>
-                          <span>{member.forceChildMode ? 'Locked On' : 'Unlocked'}</span>
+                          <span>{member.forceChildMode ? t.family.lockedOn : t.family.unlocked}</span>
                         </button>
                       ) : (
                         <button
@@ -416,9 +413,9 @@ export function FamilySafetyHub({
                         >
                           <span className="flex items-center gap-2">
                             <Briefcase className="w-3.5 h-3.5 text-blue-500" />
-                            Work Mode Access
+                            {t.family.workModeAccess}
                           </span>
-                          <span>{member.workModeBlocked ? 'Blocked' : 'Enabled'}</span>
+                          <span>{member.workModeBlocked ? t.family.blocked : t.family.enabled}</span>
                         </button>
                       )}
 
@@ -431,18 +428,18 @@ export function FamilySafetyHub({
                         }
                         className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle} flex items-center justify-between text-xs font-semibold`}
                       >
-                        <span>Roast Studio</span>
+                        <span>{t.family.roastStudio}</span>
                         <span>
                           {member.roastsAllowed === 'off'
-                            ? 'Off'
+                            ? t.common.off
                             : isAdultMember
-                            ? 'Full Access'
-                            : 'Kid-Safe Only'}
+                            ? t.family.fullAccess
+                            : t.family.kidSafeOnly}
                         </span>
                       </button>
 
                       <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle} flex items-center justify-between text-xs`}>
-                        <span className="font-semibold">Allowed Games</span>
+                        <span className="font-semibold">{t.family.allowedGames}</span>
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -464,7 +461,7 @@ export function FamilySafetyHub({
                               member.allowChess ? 'bg-blue-600 text-white' : 'opacity-40 border border-slate-500'
                             }`}
                           >
-                            Chess
+                            {t.games.names.chess}
                           </button>
                           <button
                             type="button"
@@ -481,7 +478,7 @@ export function FamilySafetyHub({
                       </div>
 
                       <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle} flex items-center justify-between text-xs`}>
-                        <span className="font-semibold">Daily Limit</span>
+                        <span className="font-semibold">{t.family.dailyLimit}</span>
                         <div className="flex items-center gap-2 font-mono">
                           <button
                             type="button"
@@ -514,7 +511,7 @@ export function FamilySafetyHub({
                       <div className="p-3 rounded-lg border border-blue-500/40 bg-blue-500/10 flex items-center justify-between text-xs">
                         <span className="flex items-center gap-2 font-medium text-blue-400">
                           <Sparkles className="w-4 h-4" />
-                          Reached age 18 — ready to graduate to Adult Mode!
+                          {t.family.readyGrad18}
                         </span>
                         <button
                           type="button"
@@ -529,7 +526,7 @@ export function FamilySafetyHub({
                           }
                           className="px-3 py-1 rounded bg-blue-600 text-white font-semibold"
                         >
-                          Upgrade Theme
+                          {t.family.upgradeThemeBtn}
                         </button>
                       </div>
                     )}

@@ -61,10 +61,11 @@ import {
   getDefaultAtafApps,
   loadLocalAppActions,
   loadLocalConnectedApps,
+  mergeConnectedAppsWithDefaults,
   saveLocalAppActions,
   saveLocalConnectedApps,
 } from './atafApps';
-import { AtafBrandMark, MascotAvatar, VexelThunderboltLogo } from './components/Branding';
+import { AtafBrandMark, MascotAvatar, VenexThunderboltLogo } from './components/Branding';
 import { AuthModal } from './components/AuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -157,7 +158,10 @@ export default function App() {
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [childPromptBanner, setChildPromptBanner] = useState(false);
-  const [graduationNotice, setGraduationNotice] = useState<string | null>(null);
+  const [graduationNotice, setGraduationNotice] = useState<{
+    type: 'auto' | 'member' | 'self';
+    name?: string;
+  } | null>(null);
 
   const [savedRoasts, setSavedRoasts] = useState<SavedRoast[]>(() => {
     try {
@@ -258,7 +262,7 @@ export default function App() {
   // Sync Tailwind dark class, reduce-motion class & language attributes on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', activeTheme.isDark);
-    document.documentElement.classList.toggle('vexel-reduce-motion', settings.reduceMotion);
+    document.documentElement.classList.toggle('venex-reduce-motion', settings.reduceMotion);
     document.documentElement.lang = langOpt.code;
     document.documentElement.dir = langOpt.dir || 'ltr';
   }, [activeTheme.isDark, settings.reduceMotion, langOpt]);
@@ -369,7 +373,7 @@ export default function App() {
               graduatedToAdult: true,
             });
             setProfile(upgraded);
-            setGraduationNotice('Happy 18th! VEXEL automatically upgraded your account to Adult Mode.');
+            setGraduationNotice({ type: 'auto' });
           } else {
             setProfile(existing);
           }
@@ -377,8 +381,8 @@ export default function App() {
           const fresh: UserProfile = {
             ...createGuestProfile(),
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'VEXEL User',
-            email: user.email || 'user@vexel.ai',
+            displayName: user.displayName || user.email?.split('@')[0] || 'VENEX User',
+            email: user.email || 'user@venex.ai',
           };
           await createUserProfile(fresh);
           setProfile(fresh);
@@ -394,20 +398,23 @@ export default function App() {
         if (roasts.length > 0) setSavedRoasts(roasts);
         if (matches.length > 0) setRecentMatches(matches);
         if (families.length > 0) setFamilyGroup(families[0]);
-        if (cloudApps.length > 0) {
-          const defaults = getDefaultAtafApps(user.uid);
-          const mergedMap = new Map<string, ConnectedAtafApp>();
-          for (const d of defaults) mergedMap.set(d.id, d);
-          for (const c of cloudApps) {
-            mergedMap.set(c.id, {
-              ...c,
-              ownerUid: user.uid,
-              isBuiltIn: defaults.some((d) => d.id === c.id),
-            });
-          }
-          const merged = Array.from(mergedMap.values());
-          setConnectedApps(merged);
-          saveLocalConnectedApps(user.uid, merged);
+        const defaults = getDefaultAtafApps(user.uid);
+        const mergedApps = mergeConnectedAppsWithDefaults(defaults, cloudApps, user.uid);
+        setConnectedApps(mergedApps);
+        saveLocalConnectedApps(user.uid, mergedApps);
+
+        // Ensure built-in ATAF apps & default Bridge URLs are synced in Firestore
+        const cloudById = new Map(cloudApps.map((c) => [c.id, c]));
+        const appsNeedingSync = mergedApps.filter((app) => {
+          const cloudRec = cloudById.get(app.id);
+          return !cloudRec || cloudRec.bridgeUrl !== app.bridgeUrl;
+        });
+        if (appsNeedingSync.length > 0) {
+          void Promise.allSettled(
+            appsNeedingSync.map((app) =>
+              saveConnectedAppToFirestore(user.uid, app, cloudById.has(app.id))
+            )
+          );
         }
         if (cloudActions.length > 0) {
           setAppActions(cloudActions);
@@ -581,9 +588,7 @@ export default function App() {
           )
         );
       }
-      setGraduationNotice(
-        `${activeChildMember.displayName} turned 18! Theme automatically switched to Obsidian Volt (Adult Mode).`
-      );
+      setGraduationNotice({ type: 'member', name: activeChildMember.displayName });
       return;
     }
 
@@ -603,7 +608,7 @@ export default function App() {
         graduatedToAdult: true,
       });
     }
-    setGraduationNotice('Age check passed (18+)! Theme automatically upgraded from Kid Mode to Adult Mode.');
+    setGraduationNotice({ type: 'self' });
   };
 
   const handleSaveRoast = async (roast: Omit<SavedRoast, 'id' | 'ownerUid' | 'createdAt'>) => {
@@ -804,9 +809,9 @@ export default function App() {
             onClick={() => setSection('chat')}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus:outline-none"
           >
-            <VexelThunderboltLogo className="w-8 h-8 shrink-0" />
+            <VenexThunderboltLogo className="w-8 h-8 shrink-0" />
             <span className="text-lg font-extrabold font-display tracking-tight whitespace-nowrap shrink-0">
-              VEXEL AI
+              VENEX AI
             </span>
           </button>
 
@@ -848,10 +853,10 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textPrimary} hover:opacity-90 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
-              title="Open VEXEL AI Settings"
+              title={t.app.settingsTooltip}
             >
               <Settings className="w-3.5 h-3.5 text-blue-500" />
-              <span>Settings</span>
+              <span>{t.nav.settings}</span>
             </button>
             <button
               type="button"
@@ -860,7 +865,7 @@ export default function App() {
             >
               <UserCheck className="w-3.5 h-3.5" />
               <span className="truncate max-w-[160px]">
-                {firebaseUser ? activeState.name : 'Guest · Sign In / Up'}
+                {firebaseUser ? activeState.name : t.app.guestSignIn}
               </span>
             </button>
           </div>
@@ -892,15 +897,13 @@ export default function App() {
         {/* Notifications: Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
         {firebaseUser && !firebaseUser.emailVerified && (
           <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
-            <span>
-              Account created! Please check your email inbox to verify your address for cloud family sync, or sign in with Google for instant cloud sync.
-            </span>
+            <span>{t.app.verifyBanner}</span>
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
               className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold whitespace-nowrap"
             >
-              Open Accounts
+              {t.app.openAccounts}
             </button>
           </div>
         )}
@@ -910,10 +913,10 @@ export default function App() {
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-emerald-500 shrink-0" />
               <span>
-                <strong>Child Mode Notification:</strong>{' '}
+                <strong>{t.app.childBannerTitle}</strong>{' '}
                 {activeState.age < 18
-                  ? 'You are under 18, so VEXEL stays in Kid-Safe Child Mode with fun mascot themes (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup) until you turn 18.'
-                  : 'Switch to Child Mode anytime for kid-safe chats, silly roasts, and mascot themes.'}
+                  ? t.app.childBannerUnder18
+                  : t.app.childBannerAdult}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -926,14 +929,14 @@ export default function App() {
                 }}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold whitespace-nowrap"
               >
-                Switch to Child Mode
+                {t.app.switchToChildMode}
               </button>
               <button
                 type="button"
                 onClick={() => setChildPromptBanner(false)}
                 className={`px-2.5 py-1.5 rounded-lg border ${activeTheme.border}`}
               >
-                Dismiss
+                {t.app.dismiss}
               </button>
             </div>
           </div>
@@ -943,14 +946,20 @@ export default function App() {
           <div className={`rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
             <div className="flex items-center gap-2 font-medium">
               <Sparkles className="w-4 h-4 text-blue-500 shrink-0" />
-              <span>{graduationNotice}</span>
+              <span>
+                {graduationNotice.type === 'auto'
+                  ? t.app.turn18Auto
+                  : graduationNotice.type === 'member'
+                  ? t.app.turn18Member(graduationNotice.name || '')
+                  : t.app.turn18Self}
+              </span>
             </div>
             <button
               type="button"
               onClick={() => setGraduationNotice(null)}
               className={`px-2.5 py-1 rounded-lg border ${activeTheme.border}`}
             >
-              Got it
+              {t.app.gotIt}
             </button>
           </div>
         )}
@@ -960,8 +969,8 @@ export default function App() {
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
               <span>
-                Viewing as <strong>{activeChildMember.displayName}</strong>{' '}
-                {activeState.isAdult ? '(Adult Family Member)' : '(Parent-Supervised Child Mode)'}
+                {t.app.viewingAs} <strong>{activeChildMember.displayName}</strong>{' '}
+                {activeState.isAdult ? t.app.adultFamilyMember : t.app.parentSupervisedChild}
               </span>
             </div>
             <button
@@ -969,7 +978,7 @@ export default function App() {
               onClick={() => setPreviewChildId(null)}
               className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold whitespace-nowrap"
             >
-              Return to Owner Account
+              {t.app.returnOwnerAccount}
             </button>
           </div>
         )}
@@ -981,13 +990,13 @@ export default function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold font-display truncate">
-                  {isSignedIn ? activeState.name : 'Guest'}
+                  {isSignedIn ? activeState.name : t.app.guest}
                 </h1>
               </div>
               <p className={`text-xs truncate ${activeTheme.textSecondary}`}>
                 {isSignedIn
-                  ? `${activeTheme.name} · ${activeState.mode.toUpperCase()} ${t.nav.mode} · ${t.nav.age} ${activeState.age}`
-                  : `${activeTheme.name} · Guest Chat Mode · Chats are saved`}
+                  ? `${activeTheme.name} · ${t.modes[activeState.mode].toUpperCase()} ${t.nav.mode} · ${t.nav.age} ${activeState.age}`
+                  : `${activeTheme.name} · ${t.app.guestChatStatus}`}
               </p>
             </div>
           </div>
@@ -1013,7 +1022,7 @@ export default function App() {
                         : `${activeTheme.textSecondary} hover:opacity-100`
                     }`}
                   >
-                    {m}
+                    {t.modes[m]}
                     {!isSignedIn && m === 'work' && <Lock className="w-3 h-3" />}
                   </button>
                 );
@@ -1069,10 +1078,10 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90`}
-              title="Open VEXEL AI Settings"
+              title={t.app.settingsTooltip}
             >
               <Settings className="w-3.5 h-3.5" />
-              Settings
+              {t.nav.settings}
             </button>
           </div>
         </section>
@@ -1082,7 +1091,7 @@ export default function App() {
           <ChatPanel
             mode={activeState.mode}
             theme={activeTheme}
-            userName={isSignedIn ? activeState.name : 'Guest'}
+            userName={isSignedIn ? activeState.name : t.app.guest}
             language={language}
             storageKey={storageKey}
             cloudUid={firebaseUser?.emailVerified ? firebaseUser.uid : null}
@@ -1103,6 +1112,7 @@ export default function App() {
           <GuestFeaturePreview
             section={section}
             theme={activeTheme}
+            language={language}
             onSignIn={() => setAuthModalOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
             onGoToChat={() => setSection('chat')}
@@ -1162,6 +1172,7 @@ export default function App() {
         {isSignedIn && section === 'family' && (
           <FamilySafetyHub
             theme={activeTheme}
+            language={language}
             isAdult={activeState.isAdult}
             isVerifiedCloudUser={Boolean(firebaseUser?.emailVerified)}
             userUid={firebaseUser?.uid || profile.uid}
@@ -1181,6 +1192,7 @@ export default function App() {
         {section === 'connect' && (
           <ConnectedAppsHub
             theme={activeTheme}
+            language={language}
             apps={connectedApps}
             actions={appActions}
             isCloudSynced={Boolean(firebaseUser?.emailVerified)}
@@ -1193,6 +1205,7 @@ export default function App() {
         {section === 'themes' && (
           <ThemeGallery
             activeTheme={activeTheme}
+            language={language}
             mode={activeState.mode}
             birthDate={activeState.birthDate}
             onSelectTheme={handleThemeSelect}
@@ -1201,22 +1214,80 @@ export default function App() {
         )}
       </main>
 
-      {/* Editorial Footer with ATAF (Atomic Tech and Film) Brand Mark */}
+      {/* Editorial Footer with ATAF (Atomic Tech and Film) Copyright, Sponsors & YouTube Channels */}
       <footer className={`border-t ${activeTheme.border} ${activeTheme.bgSurface} py-5 px-6 mt-8`}>
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs">
-          <div className="flex items-center gap-2">
-            <VexelThunderboltLogo className="w-5 h-5" />
-            <span className="font-semibold">VEXEL AI</span>
-            <span className={activeTheme.textSecondary}>by</span>
-            <AtafBrandMark size="md" />
-            <span className={activeTheme.textSecondary}>(Atomic Tech and Film)</span>
+        <div className="max-w-7xl mx-auto flex flex-col gap-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <VenexThunderboltLogo className="w-5 h-5" />
+              <span className="font-semibold">VENEX AI</span>
+              <span className={activeTheme.textSecondary}>{t.app.by}</span>
+              <AtafBrandMark size="md" />
+              <span className={activeTheme.textSecondary}>{t.app.atafFullName}</span>
+              <span className={activeTheme.textSecondary} aria-hidden="true">·</span>
+              <span className={`font-medium ${activeTheme.textSecondary}`}>
+                {t.app.copyright}
+              </span>
+            </div>
+            <div className={`flex items-center gap-3 ${activeTheme.textSecondary}`}>
+              <span>{t.app.kidSafeThemes}</span>
+              <span aria-hidden="true">·</span>
+              <span>{t.app.familySafetyGroups}</span>
+              <span aria-hidden="true">·</span>
+              <span>{t.app.workModeLabel}</span>
+            </div>
           </div>
-          <div className={`flex items-center gap-3 ${activeTheme.textSecondary}`}>
-            <span>Kid-Safe Themes</span>
-            <span aria-hidden="true">·</span>
-            <span>Family Safety Groups</span>
-            <span aria-hidden="true">·</span>
-            <span>Work Mode</span>
+
+          <div className={`pt-2 border-t ${activeTheme.border} flex flex-wrap items-center justify-between gap-3 ${activeTheme.textSecondary}`}>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="font-semibold">{t.app.sponsorsLabel}</span>
+              <a
+                href="https://chatterchap.netlify.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                chatterchap.netlify.app
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="https://v0-janisland.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                v0-janisland.vercel.app
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="https://atomic-typing.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                atomic-typing.vercel.app
+              </a>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="font-semibold">{t.app.youtubeLabel}</span>
+              <a
+                href="https://www.youtube.com/@ACAFAtomic1"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                @ACAFAtomic1
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="https://www.youtube.com/@ATAFAtomicTech"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                @ATAFAtomicTech
+              </a>
+            </div>
           </div>
         </div>
       </footer>
@@ -1227,6 +1298,7 @@ export default function App() {
         firebaseUser={firebaseUser}
         profile={profile}
         theme={activeTheme}
+        language={language}
         onProfileChange={(next) => void updateProfileBoth(next)}
         onAgeCheckPrompt={(isMinor) => {
           if (isMinor) {
@@ -1244,7 +1316,7 @@ export default function App() {
         language={language}
         onChangeLanguage={setLanguage}
         isSignedIn={isSignedIn}
-        userName={isSignedIn ? activeState.name : 'Guest'}
+        userName={isSignedIn ? activeState.name : t.app.guest}
         userEmail={profile.email}
         activeMode={activeState.mode}
         onOpenThemes={() => setSection('themes')}

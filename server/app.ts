@@ -24,6 +24,10 @@ function cleanKey(raw: string | undefined): string {
   return trimmed;
 }
 
+const CACHE_ENV_TTL_MS = 30_000;
+let cachedEnvFileKeys: { keys: string[]; expiresAt: number } = { keys: [], expiresAt: 0 };
+const geminiClientCache = new Map<string, GoogleGenAI>();
+
 function resolveCandidateApiKeys(): string[] {
   const keys: string[] = [];
   const pushUnique = (val: string) => {
@@ -32,24 +36,30 @@ function resolveCandidateApiKeys(): string[] {
 
   const envGemini = cleanKey(process.env.GEMINI_API_KEY);
   const envGoogle = cleanKey(process.env.GOOGLE_API_KEY);
-  const fileKeys: string[] = [];
 
-  try {
-    const candidateEnvPaths = [
-      path.resolve(process.cwd(), '.env'),
-      path.resolve(__dirname, '..', '.env'),
-    ];
-    for (const envPath of candidateEnvPaths) {
-      if (fs.existsSync(envPath)) {
-        const parsed = dotenv.parse(fs.readFileSync(envPath));
-        const fg = cleanKey(parsed.GEMINI_API_KEY);
-        const fgo = cleanKey(parsed.GOOGLE_API_KEY);
-        if (fg) fileKeys.push(fg);
-        if (fgo) fileKeys.push(fgo);
+  const now = Date.now();
+  let fileKeys = cachedEnvFileKeys.keys;
+  if (now >= cachedEnvFileKeys.expiresAt) {
+    const freshKeys: string[] = [];
+    try {
+      const candidateEnvPaths = [
+        path.resolve(process.cwd(), '.env'),
+        path.resolve(__dirname, '..', '.env'),
+      ];
+      for (const envPath of candidateEnvPaths) {
+        if (fs.existsSync(envPath)) {
+          const parsed = dotenv.parse(fs.readFileSync(envPath));
+          const fg = cleanKey(parsed.GEMINI_API_KEY);
+          const fgo = cleanKey(parsed.GOOGLE_API_KEY);
+          if (fg) freshKeys.push(fg);
+          if (fgo) freshKeys.push(fgo);
+        }
       }
+    } catch {
+      // ignore .env read errors
     }
-  } catch {
-    // ignore .env read errors (e.g. serverless environments where process.env injects secrets)
+    fileKeys = freshKeys;
+    cachedEnvFileKeys = { keys: freshKeys, expiresAt: now + CACHE_ENV_TTL_MS };
   }
 
   // If process.env holds an AI Studio proxy placeholder while .env holds an explicit key,
@@ -80,18 +90,44 @@ function resolveApiKey(): string {
 }
 
 function createClientForKey(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  let cached = geminiClientCache.get(apiKey);
+  if (!cached) {
+    cached = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    geminiClientCache.set(apiKey, cached);
+  }
+  return cached;
 }
 
 function getGeminiClient(): GoogleGenAI {
   return createClientForKey(resolveApiKey());
+}
+
+const ttsClientCache = new Map<string, GoogleGenAI>();
+
+function getTtsGeminiClient(): { client: GoogleGenAI; sig: string } {
+  const apiKey = resolveApiKey();
+  const sig = apiKey.slice(-8);
+  let cached = ttsClientCache.get(sig);
+  if (!cached) {
+    cached = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    ttsClientCache.set(sig, cached);
+  }
+  return { client: cached, sig };
 }
 
 let googleSearchQuotaCache: { keySig: string; blockedUntil: number } = {
@@ -99,20 +135,21 @@ let googleSearchQuotaCache: { keySig: string; blockedUntil: number } = {
   blockedUntil: 0,
 };
 
-type ThinkMode = 'fast' | 'deep';
+type ThinkMode = 'fast' | 'deep' | 'council';
+type ChatFocus = 'general' | 'research' | 'code' | 'compare' | 'study';
 
 const MODEL_CHAIN = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-4-hydrogen',
   'gemini-3.5-flash',
+  'gemini-4-hydrogen',
 ] as const;
 
 const DEEP_MODEL_CHAIN = [
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
 ] as const;
 
 const modelQuotaCache = new Map<string, number>();
@@ -144,7 +181,15 @@ function getOrderedCandidateClients(
 }
 
 function normalizeThinkMode(raw: unknown): ThinkMode {
+  if (raw === 'council') return 'council';
   return raw === 'deep' || raw === 'long' ? 'deep' : 'fast';
+}
+
+function normalizeChatFocus(raw: unknown): ChatFocus {
+  if (raw === 'research' || raw === 'code' || raw === 'compare' || raw === 'study') {
+    return raw;
+  }
+  return 'general';
 }
 
 function applyThinkingConfig(
@@ -152,20 +197,33 @@ function applyThinkingConfig(
   modelConfig: Record<string, unknown>,
   thinkMode: ThinkMode = 'fast'
 ) {
-  if (thinkMode === 'deep') {
-    if (model === 'gemini-4-hydrogen') {
-      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-    } else if (model === 'gemini-3.5-flash') {
-      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+  if (thinkMode === 'council') {
+    if (model === 'gemini-3.5-flash' || model === 'gemini-4-hydrogen') {
+      modelConfig.thinkingConfig = {
+        thinkingLevel: ThinkingLevel.LOW,
+        includeThoughts: true,
+      };
     } else if (model === 'gemini-3.5-flash-lite') {
       modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
     }
     return;
   }
 
-  if (model === 'gemini-3.5-flash-lite') {
+  if (thinkMode === 'deep') {
+    if (model === 'gemini-3.5-flash' || model === 'gemini-4-hydrogen') {
+      modelConfig.thinkingConfig = {
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        includeThoughts: true,
+      };
+    } else if (model === 'gemini-3.5-flash-lite') {
+      modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+    }
+    return;
+  }
+
+  if (model === 'gemini-3.5-flash-lite' || model === 'gemini-3.5-flash') {
     modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-  } else if (model === 'gemini-4-hydrogen' || model === 'gemini-3.5-flash') {
+  } else if (model === 'gemini-4-hydrogen') {
     modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
   }
 }
@@ -227,8 +285,9 @@ async function generateWithModelFallback(
   for (const { client, sig } of clients) {
     const now = Date.now();
     let lastError: unknown;
-    const thinkMode: ThinkMode = params.thinkMode === 'deep' ? 'deep' : 'fast';
-    const chain = thinkMode === 'deep' ? DEEP_MODEL_CHAIN : MODEL_CHAIN;
+    const thinkMode: ThinkMode =
+      params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
+    const chain = thinkMode === 'fast' ? MODEL_CHAIN : DEEP_MODEL_CHAIN;
     let hitAuthFailure = false;
 
     for (const model of chain) {
@@ -307,8 +366,9 @@ async function generateStreamWithModelFallback(
   for (const { client, sig } of clients) {
     const now = Date.now();
     let lastError: unknown;
-    const thinkMode: ThinkMode = params.thinkMode === 'deep' ? 'deep' : 'fast';
-    const chain = thinkMode === 'deep' ? DEEP_MODEL_CHAIN : MODEL_CHAIN;
+    const thinkMode: ThinkMode =
+      params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
+    const chain = thinkMode === 'fast' ? MODEL_CHAIN : DEEP_MODEL_CHAIN;
     let hitAuthFailure = false;
 
     for (const model of chain) {
@@ -506,7 +566,15 @@ function extractMetaAttr(html: string, attrName: string, attrValue: string): str
   return raw ? decodeXmlEntities(raw).slice(0, 320) : '';
 }
 
+const urlContextCache = new Map<string, { expiresAt: number; result: WebSearchResult | null }>();
+
 async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult | null> {
+  const cacheKey = rawUrl.trim();
+  const cached = urlContextCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.result;
+  }
+
   let targetUrl = await isSafePublicUrl(rawUrl);
   if (!targetUrl) return null;
 
@@ -515,10 +583,10 @@ async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult 
       method: 'GET',
       redirect: 'manual',
       headers: {
-        'User-Agent': 'VEXEL-AI/1.0 (+https://vexel.ai)',
+        'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
         Accept: 'text/html, text/plain, application/json;q=0.9',
       },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(1700),
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -531,7 +599,7 @@ async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult 
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': 'VEXEL-AI/1.0 (+https://vexel.ai)',
+          'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
           Accept: 'text/html, text/plain, application/json;q=0.9',
         },
         signal: AbortSignal.timeout(2500),
@@ -598,11 +666,13 @@ async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult 
     const combined = parts.join('\n').trim().slice(0, 3200);
     if (!combined && !pageTitle) return null;
 
-    return {
+    const result: WebSearchResult = {
       title: pageTitle || targetUrl.hostname,
       uri: targetUrl.toString(),
       snippet: combined || pageTitle,
     };
+    urlContextCache.set(cacheKey, { expiresAt: Date.now() + 3 * 60 * 1000, result });
+    return result;
   } catch {
     return null;
   }
@@ -632,6 +702,7 @@ interface ServerAtafActionRecord {
   appId: string;
   appName: string;
   actionType: 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
+  sender?: string;
   recipient: string;
   payload: string;
   status: 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync';
@@ -648,9 +719,9 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     category: 'chat',
     description: 'Real-time ATAF chat app for keeping up with friends.',
     userHandle: '',
-    contacts: ['Leena'],
+    contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: '',
+    bridgeUrl: 'https://chatterchap.netlify.app/api/venex-bridge',
     connected: true,
   },
   {
@@ -660,9 +731,9 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     category: 'game',
     description: 'A Fighting Saga by ATAF — story paths, heroes, and Hall of Champions ranks.',
     userHandle: '',
-    contacts: [],
+    contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: '',
+    bridgeUrl: 'https://v0-janisland.vercel.app/api/venex-bridge',
     connected: true,
   },
   {
@@ -672,9 +743,9 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     category: 'typing',
     description: 'Type faster, talk smarter — typing lessons, races, WPM stats, and classrooms.',
     userHandle: '',
-    contacts: [],
+    contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: '',
+    bridgeUrl: 'https://atomic-typing.vercel.app/api/venex-bridge',
     connected: true,
   },
 ];
@@ -698,6 +769,15 @@ function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
       obj.category === 'chat' || obj.category === 'game' || obj.category === 'typing'
         ? obj.category
         : 'custom';
+    const def = map.get(id);
+    const rawBridge = typeof obj.bridgeUrl === 'string' ? obj.bridgeUrl.trim().slice(0, 300) : '';
+    const isLegacyBuiltInBridge =
+      Boolean(def) && /\/api\/vexel-bridge\/?$/i.test(rawBridge);
+    const resolvedBridge =
+      rawBridge && /^https?:\/\//i.test(rawBridge) && !isLegacyBuiltInBridge
+        ? rawBridge
+        : def?.bridgeUrl || `${url.replace(/\/$/, '')}/api/venex-bridge`;
+
     map.set(id, {
       id,
       name,
@@ -709,10 +789,7 @@ function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
         ? obj.contacts.filter((c): c is string => typeof c === 'string').map((c) => c.trim().slice(0, 80)).filter(Boolean).slice(0, 25)
         : [],
       statsText: typeof obj.statsText === 'string' ? obj.statsText.trim().slice(0, 400) : '',
-      bridgeUrl:
-        typeof obj.bridgeUrl === 'string' && /^https?:\/\//i.test(obj.bridgeUrl.trim())
-          ? obj.bridgeUrl.trim().slice(0, 300)
-          : '',
+      bridgeUrl: resolvedBridge,
       connected: obj.connected !== false,
     });
   }
@@ -745,73 +822,205 @@ function findMatchingAtafApp(message: string, apps: ServerAtafApp[]): ServerAtaf
   return null;
 }
 
+function escapeRegexLiteral(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findAppMentionInMessage(message: string, app: ServerAtafApp): RegExpExecArray | null {
+  const tokens = new Set<string>();
+  if (app.name) tokens.add(app.name.trim());
+  if (app.id) tokens.add(app.id.trim());
+  try {
+    const host = new URL(app.url).hostname;
+    if (host) tokens.add(host);
+  } catch {
+    // ignore invalid url
+  }
+  if (app.id === 'chatterchap') {
+    tokens.add('chatterchap.netlify.app');
+    tokens.add('chatter chap');
+    tokens.add('chatterchap');
+  } else if (app.id === 'atomic-typing') {
+    tokens.add('atomic typing');
+  }
+
+  const ordered = Array.from(tokens)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map((t) => escapeRegexLiteral(t).replace(/\s+/g, '\\s+'));
+  if (ordered.length === 0) return null;
+
+  const pattern = new RegExp(
+    `(?:https?:\\/\\/)?(?:www\\.)?(?:${ordered.join('|')})(?:\\/[^\\s]*)?`,
+    'i'
+  );
+  return pattern.exec(message);
+}
+
+function cleanExtractedSentence(raw: string): string {
+  let cleaned = raw
+    .trim()
+    .replace(/^[,;:\-–—]+/, '')
+    .trim()
+    .replace(/^(?:saying|that|with)\b\s*[:,]?\s*/i, '')
+    .trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.slice(0, 500);
+}
+
 function parseAtafIntentFast(
   message: string,
-  app: ServerAtafApp
+  app: ServerAtafApp,
+  fallbackUsername = ''
 ): {
   actionType: 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
+  sender: string;
   recipient: string;
   messageText: string;
 } {
   const trimmed = message.trim();
+  const stopWords = /^(me|us|myself|my|your|what|how|why|when|where|who|about|the|if|all|everything|anything|stuff|something|please|hi|hey|yo|can|could|would|venex|send|text|message|dm|tell|say|chat|in|on|from|as|to|open|read|check)$/i;
 
-  // Messaging intent: e.g., "text Leena in chatterchap saying hey!" or "message Leena on chatterchap: hi"
-  const rawSendMatch = trimmed.match(
-    /(?:text|message|dm|chat(?:\s+with)?|tell|send(?:\s+a)?\s+(?:text|message|dm)\s+(?:to)?|say\s+to)\s+([a-zA-Z0-9_.-]{1,36})/i
-  );
-  const stopWords = /^(me|us|myself|my|your|what|how|why|when|where|who|about|the|if|all|everything|anything|stuff|something)$/i;
-  const sendMatch = rawSendMatch && !stopWords.test(rawSendMatch[1]) ? rawSendMatch : null;
-  const isRankOrStatsAsk = /\b(my\s+rank|my\s+stats|my\s+wpm|leaderboard|hall\s+of\s+champions)\b/i.test(trimmed);
+  const syncedSender = app.userHandle.trim();
+  const safeFallbackUser =
+    fallbackUsername && !/^(player|guest)$/i.test(fallbackUsername.trim())
+      ? fallbackUsername.trim().replace(/\s+/g, '')
+      : '';
+  let sender = syncedSender || safeFallbackUser;
+
+  // Support starting with your username -> texter by username -> message:
+  // e.g., "@user text ATAF in chatterchap hey!" or "from @user to ATAF in chatterchap hey!"
+  const fromToMatch =
+    /^(?:from|as)\s+([@a-zA-Z0-9_.-]{1,36})\s+(?:to|text|message|dm)\s+([@a-zA-Z0-9_.-]{1,36})\b/i.exec(
+      trimmed
+    );
+  const directUserPairMatch = !fromToMatch
+    ? /^([@a-zA-Z0-9_.-]{1,36})\s+(?:to|text|texts|message|messages|dm|dms)\s+([@a-zA-Z0-9_.-]{1,36})\b/i.exec(
+        trimmed
+      )
+    : null;
+  const appStartPairMatch =
+    !fromToMatch && !directUserPairMatch
+      ? /^(?:chatter\s*chap|chatterchap\.netlify\.app)\s+([@a-zA-Z0-9_.-]{1,36})\s+(?:to\s+)?([@a-zA-Z0-9_.-]{1,36})\s+(.+)$/i.exec(
+          trimmed
+        )
+      : null;
+
+  if (fromToMatch && !stopWords.test(fromToMatch[1].replace(/^@/, ''))) {
+    sender = fromToMatch[1];
+  } else if (
+    directUserPairMatch &&
+    !stopWords.test(directUserPairMatch[1].replace(/^@/, '')) &&
+    !stopWords.test(directUserPairMatch[2].replace(/^@/, ''))
+  ) {
+    sender = directUserPairMatch[1];
+  } else if (
+    appStartPairMatch &&
+    !stopWords.test(appStartPairMatch[1].replace(/^@/, '')) &&
+    !stopWords.test(appStartPairMatch[2].replace(/^@/, ''))
+  ) {
+    sender = appStartPairMatch[1];
+    return {
+      actionType: 'send_message',
+      sender,
+      recipient: appStartPairMatch[2],
+      messageText: cleanExtractedSentence(appStartPairMatch[3]) || 'Hey! Reaching out from VENEX AI.',
+    };
+  }
+
+  // Messaging intent: e.g., "your_username text ATAF in chatterchap hey want to play?"
+  const rawSendMatch =
+    /(?:text|message|dm|chat(?:\s+with)?|tell|send(?:\s+a)?\s+(?:text|message|dm)\s+(?:to)?|say\s+to|to)\s+([@a-zA-Z0-9_.-]{1,36})/i.exec(
+      trimmed
+    );
+  const candidateRecipient = rawSendMatch?.[1] || '';
+  const sendMatch =
+    rawSendMatch && !stopWords.test(candidateRecipient.replace(/^@/, '')) ? rawSendMatch : null;
+  const hasExplicitChatVerb = /\b(text|message|dm|send(?:\s+a)?\s+(?:text|message|dm))\b/i.test(trimmed);
+  const isRankOrStatsAsk =
+    !hasExplicitChatVerb &&
+    /\b(rank|stats|wpm|accuracy|leaderboard|hall\s+of\s+champions|standing|score)\b/i.test(trimmed);
 
   if (!isRankOrStatsAsk && (app.category === 'chat' || sendMatch)) {
-    let recipient = sendMatch?.[1] || '';
+    let recipient =
+      (fromToMatch && !stopWords.test(fromToMatch[2].replace(/^@/, '')) ? fromToMatch[2] : '') ||
+      (directUserPairMatch && !stopWords.test(directUserPairMatch[2].replace(/^@/, ''))
+        ? directUserPairMatch[2]
+        : '') ||
+      sendMatch?.[1] ||
+      '';
     if (!recipient && app.contacts.length > 0) {
-      const matchedContact = app.contacts.find((c) => new RegExp(`\\b${c}\\b`, 'i').test(trimmed));
+      const matchedContact = app.contacts.find((c) => new RegExp(`\\b${escapeRegexLiteral(c.replace(/^@/, ''))}\\b`, 'i').test(trimmed));
       if (matchedContact) recipient = matchedContact;
     }
 
     let messageText = '';
-    const quoteMatch = trimmed.match(/["']([^"']{1,500})["']/);
-    const sayingMatch = trimmed.match(/\b(?:saying|that|with|:)\s+(.+)$/i);
-    if (quoteMatch) {
-      messageText = quoteMatch[1].trim();
-    } else if (sayingMatch) {
-      messageText = sayingMatch[1].trim();
-    } else if (recipient) {
-      messageText = trimmed
-        .replace(new RegExp(`^(?:please\\s+)?(?:can you\\s+)?(?:text|message|dm|tell|chat with)\\s+${recipient}\\s*(?:in|on)?\\s*${app.name}?\\s*`, 'i'), '')
-        .trim();
+    const appMention = findAppMentionInMessage(trimmed, app);
+    if (appMention && typeof appMention.index === 'number') {
+      const afterAppStart = appMention.index + appMention[0].length;
+      if (sendMatch && typeof sendMatch.index === 'number' && sendMatch.index >= appMention.index) {
+        messageText = cleanExtractedSentence(trimmed.slice(sendMatch.index + sendMatch[0].length));
+      } else {
+        messageText = cleanExtractedSentence(trimmed.slice(afterAppStart));
+      }
     }
 
-    if (sendMatch || (recipient && /\b(text|message|dm|send|say|tell)\b/i.test(trimmed))) {
+    if (!messageText) {
+      const quoteMatch = trimmed.match(/["']([^"']{1,500})["']/);
+      const sayingMatch = trimmed.match(/\b(?:saying|that|with|:)\s+(.+)$/i);
+      if (quoteMatch) {
+        messageText = quoteMatch[1].trim();
+      } else if (sayingMatch) {
+        messageText = cleanExtractedSentence(sayingMatch[1]);
+      } else if (recipient) {
+        messageText = cleanExtractedSentence(
+          trimmed.replace(
+            new RegExp(
+              `^(?:please\\s+)?(?:can you\\s+)?(?:(?:from|as)\\s+${escapeRegexLiteral(sender)}\\s+)?(?:text|message|dm|tell|chat with|send(?:\\s+a)?\\s+(?:text|message|dm)\\s+(?:to)?|to)\\s+${escapeRegexLiteral(recipient)}\\s*(?:in|on)?\\s*(?:${escapeRegexLiteral(app.name)}|chatter\\s*chap|chatterchap\\.netlify\\.app)?`,
+              'i'
+            ),
+            ''
+          )
+        );
+      }
+    }
+
+    if (sendMatch || fromToMatch || directUserPairMatch || (recipient && /\b(text|message|dm|send|say|tell)\b/i.test(trimmed))) {
       return {
         actionType: 'send_message',
+        sender,
         recipient: recipient || 'Friend',
-        messageText: messageText || 'Hey! Reaching out from VEXEL AI.',
+        messageText: messageText || 'Hey! Reaching out from VENEX AI.',
       };
     }
   }
 
   if (/\b(rank|leaderboard|hall of champions|level|tier|wins|hero|record|standing|score)\b/i.test(trimmed)) {
-    return { actionType: 'check_rank', recipient: '', messageText: '' };
+    return { actionType: 'check_rank', sender, recipient: '', messageText: '' };
   }
 
   if (/\b(wpm|speed|accuracy|stats|progress|streak|classroom|certificate|status|profile)\b/i.test(trimmed)) {
-    return { actionType: 'check_stats', recipient: '', messageText: '' };
+    return { actionType: 'check_stats', sender, recipient: '', messageText: '' };
   }
 
   if (/\b(summarize|summary|what is|explain|read|describe|about|inspect|check out|open|link|website)\b/i.test(trimmed)) {
-    return { actionType: 'open_link', recipient: '', messageText: trimmed.slice(0, 300) };
+    return { actionType: 'open_link', sender, recipient: '', messageText: trimmed.slice(0, 300) };
   }
 
   if (app.category === 'game') {
-    return { actionType: 'check_rank', recipient: '', messageText: '' };
+    return { actionType: 'check_rank', sender, recipient: '', messageText: '' };
   }
   if (app.category === 'typing') {
-    return { actionType: 'check_stats', recipient: '', messageText: '' };
+    return { actionType: 'check_stats', sender, recipient: '', messageText: '' };
   }
 
-  return { actionType: 'open_link', recipient: '', messageText: trimmed.slice(0, 300) };
+  return { actionType: 'open_link', sender, recipient: '', messageText: trimmed.slice(0, 300) };
 }
 
 async function callAtafBridgeSafe(
@@ -827,7 +1036,7 @@ async function callAtafBridgeSafe(
       redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'VEXEL-AI-ATAF-Bridge/1.0',
+        'User-Agent': 'VENEX-AI-ATAF-Bridge/1.0',
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(2500),
@@ -848,13 +1057,15 @@ async function callAtafBridgeSafe(
 async function executeAtafCommand(
   trimmedMsg: string,
   app: ServerAtafApp,
-  fetchedPages: WebSearchResult[]
+  fetchedPages: WebSearchResult[],
+  fallbackUsername = ''
 ): Promise<{
   actionRecord: ServerAtafActionRecord;
   siteContext: WebSearchResult | null;
   bridgeOutputText: string;
 }> {
-  const intent = parseAtafIntentFast(trimmedMsg, app);
+  const intent = parseAtafIntentFast(trimmedMsg, app, fallbackUsername);
+  const effectiveSender = intent.sender || 'guest';
 
   const existingSitePage =
     fetchedPages.find((p) => {
@@ -865,17 +1076,26 @@ async function executeAtafCommand(
       }
     }) || null;
 
+  const shouldFetchSiteContext =
+    !existingSitePage && intent.actionType !== 'send_message' && (!app.statsText.trim() || intent.actionType === 'open_link');
+
   const [sitePage, bridgeRes] = await Promise.all([
-    existingSitePage ? Promise.resolve(existingSitePage) : fetchUrlReadableContext(app.url),
+    existingSitePage
+      ? Promise.resolve(existingSitePage)
+      : shouldFetchSiteContext
+      ? fetchUrlReadableContext(app.url)
+      : Promise.resolve(null),
     app.bridgeUrl
       ? callAtafBridgeSafe(app.bridgeUrl, {
-          source: 'vexel-ai',
+          source: 'venex-ai',
           appId: app.id,
           appName: app.name,
           action: intent.actionType,
-          handle: app.userHandle,
-          recipient: intent.recipient,
+          username: effectiveSender,
+          to: intent.recipient,
           message: intent.messageText,
+          handle: effectiveSender,
+          recipient: intent.recipient,
           query: trimmedMsg,
         })
       : Promise.resolve({ ok: false as const }),
@@ -889,19 +1109,21 @@ async function executeAtafCommand(
   let launchUrl = app.url;
 
   if (intent.actionType === 'send_message') {
+    // Always order ChatterChap parameters: your username -> your texter by username -> message
     const params = new URLSearchParams();
+    params.set('username', effectiveSender);
     if (intent.recipient) params.set('to', intent.recipient);
     if (intent.messageText) params.set('message', intent.messageText);
     launchUrl = `${baseAppUrl}/?${params.toString()}`;
 
     if (bridgeRes.ok) {
       status = 'sent_live';
-      summary = `Delivered live to ${intent.recipient || 'recipient'} in ${app.name} via ATAF Bridge.`;
+      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Delivered live in ${app.name} via ATAF Bridge.`;
       bridgeOutputText =
         bridgeRes.rawText || JSON.stringify(bridgeRes.data || { delivered: true });
     } else {
       status = 'queued_handoff';
-      summary = `Prepared message to ${intent.recipient || 'recipient'} for ${app.name}. Open ${app.name} or connect a Bridge URL for silent delivery.`;
+      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Prepared for ${app.name}. Open ${app.name} or connect a Bridge URL for silent delivery.`;
     }
   } else if (bridgeRes.ok) {
     status = 'synced_read';
@@ -926,6 +1148,7 @@ async function executeAtafCommand(
     appId: app.id,
     appName: app.name,
     actionType: intent.actionType,
+    sender: effectiveSender,
     recipient: intent.recipient,
     payload: intent.messageText,
     status,
@@ -1076,7 +1299,15 @@ type ChatRoute = 'math' | 'direct' | 'search' | 'smart_check' | 'research';
 
 function needsDeepResearch(text: string, thinkMode: ThinkMode): boolean {
   if (
-    /\b(research|deep dive|investigate|fact[- ]?check|literature review|comprehensive|detailed report|in[- ]depth|market analysis|pros and cons|trade[- ]?offs?|evidence|studies|scientific consensus|compare\b.*\b(?:vs\.?|versus|and|or|with)|difference between|history of|timeline of|state of|with sources|cite sources|citations?|breakdown of|benchmarks?)\b/i.test(
+    /\b(research|deep dive|investigate|fact[- ]?check|literature review|comprehensive|detailed report|in[- ]depth|market analysis|scientific consensus|with sources|cite sources|citations?|studies)\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  if (
+    thinkMode !== 'fast' &&
+    /\b(evidence|compare\b.*\b(?:vs\.?|versus|and|or|with)|difference between|pros and cons|trade[- ]?offs?|history of|timeline of|state of|breakdown of|benchmarks?)\b/i.test(
       text
     )
   ) {
@@ -1084,8 +1315,8 @@ function needsDeepResearch(text: string, thinkMode: ThinkMode): boolean {
   }
   if (
     thinkMode === 'deep' &&
-    text.length > 35 &&
-    !/^(hi|hello|hey|write a joke|tell me a story|write a poem)/i.test(text)
+    text.length > 55 &&
+    !/^(hi|hello|hey|write a joke|tell me a story|write a poem|explain why)/i.test(text)
   ) {
     return true;
   }
@@ -1096,10 +1327,15 @@ function classifyChatRoute(
   message: string,
   webSearchEnabled: boolean,
   hasAttachment = false,
-  thinkMode: ThinkMode = 'fast'
+  thinkMode: ThinkMode = 'fast',
+  focus: ChatFocus = 'general'
 ): ChatRoute {
   const text = message.trim().toLowerCase();
   if (text.length < 3) return 'direct';
+
+  if (focus === 'research' && webSearchEnabled) {
+    return 'research';
+  }
 
   if (
     tryDirectMathCalculation(message) !== null ||
@@ -1145,7 +1381,7 @@ function classifyChatRoute(
     return 'search';
   }
 
-  if (thinkMode === 'deep') {
+  if (thinkMode === 'deep' || thinkMode === 'council') {
     return 'smart_check';
   }
 
@@ -1193,10 +1429,11 @@ const searchCache = new Map<string, { expiresAt: number; results: WebSearchResul
 
 async function performLiveWebSearch(
   query: string,
-  options: { maxResults?: number; includeArxiv?: boolean; wikiChars?: number } = {}
+  options: { maxResults?: number; includeArxiv?: boolean; wikiChars?: number; fastTimeoutMs?: number } = {}
 ): Promise<WebSearchResult[]> {
   const maxResults = options.maxResults ?? 4;
   const wikiChars = options.wikiChars ?? 1400;
+  const timeoutMs = options.fastTimeoutMs ?? 850;
   const includeArxiv =
     options.includeArxiv ??
     /\b(paper|papers|study|studies|arxiv|research|quantum|neural|llm|machine learning|physics|biology|vaccine|cancer|climate|battery|fusion|algorithm|chemistry|astronomy|medicine|economics)\b/i.test(
@@ -1205,14 +1442,17 @@ async function performLiveWebSearch(
 
   const rawQuery = query.trim().slice(0, 200);
   const keywordQuery = buildSearchKeywords(rawQuery).slice(0, 160);
-  const cacheKey = `${rawQuery.toLowerCase()}::${keywordQuery.toLowerCase()}::${maxResults}::${includeArxiv}`;
+  const isNewsQuery = /\b(news|headline|headlines|today|tonight|latest|recent|newest|current|currently|score|scores|standings|price|stock|bitcoin|winner|won|election|release|2025|2026|2027)\b/i.test(
+    rawQuery
+  );
+  const cacheKey = `${rawQuery.toLowerCase()}::${keywordQuery.toLowerCase()}::${maxResults}::${includeArxiv}::${isNewsQuery}`;
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     return cached.results;
   }
 
   const headers = {
-    'User-Agent': 'VEXEL-AI/1.0 (https://vexel.ai)',
+    'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
   };
 
   const results: WebSearchResult[] = [];
@@ -1234,23 +1474,25 @@ async function performLiveWebSearch(
       )}&gsrlimit=3&prop=extracts|info${wikiExintroParam}&explaintext=1&exchars=${wikiChars}&inprop=url&format=json`,
       {
         headers,
-        signal: AbortSignal.timeout(1100),
+        signal: AbortSignal.timeout(timeoutMs),
       }
     ).then((r) => (r.ok ? r.json() : null)),
-    fetch(
-      `https://news.google.com/rss/search?q=${encodeURIComponent(keywordQuery)}&hl=en-US&gl=US&ceid=US:en`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
-        signal: AbortSignal.timeout(1100),
-      }
-    ).then((r) => (r.ok ? r.text() : '')),
+    isNewsQuery
+      ? fetch(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(keywordQuery)}&hl=en-US&gl=US&ceid=US:en`,
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            },
+            signal: AbortSignal.timeout(timeoutMs + 100),
+          }
+        ).then((r) => (r.ok ? r.text() : ''))
+      : Promise.resolve(''),
     fetch(
       `https://api.duckduckgo.com/?q=${encodeURIComponent(keywordQuery)}&format=json&no_html=1&skip_disambig=1`,
       {
         headers,
-        signal: AbortSignal.timeout(950),
+        signal: AbortSignal.timeout(Math.min(750, timeoutMs)),
       }
     ).then((r) => (r.ok ? r.json() : null)),
     includeArxiv
@@ -1260,15 +1502,11 @@ async function performLiveWebSearch(
           )}&start=0&max_results=3`,
           {
             headers,
-            signal: AbortSignal.timeout(1200),
+            signal: AbortSignal.timeout(timeoutMs + 200),
           }
         ).then((r) => (r.ok ? r.text() : ''))
       : Promise.resolve(''),
   ]);
-
-  const isNewsQuery = /\b(news|headline|headlines|today|tonight|latest|recent|score|scores|standings|2026|2027)\b/i.test(
-    rawQuery
-  );
 
   const wikiItems: WebSearchResult[] = [];
   if (wikiRes.status === 'fulfilled' && wikiRes.value?.query?.pages) {
@@ -1352,13 +1590,13 @@ async function generateResearchSubQueries(
     `${baseKeywords} comparison pros cons analysis`,
   ].filter(Boolean);
 
-  if (thinkMode === 'fast') {
+  if (thinkMode === 'fast' || question.length <= 70) {
     return fallbackQueries.slice(0, 3);
   }
 
   try {
-    const planRes = await generateWithModelFallback(ai, keySig, {
-      contents: `Break this user question into 3 distinct, concise web search queries to gather complete, cross-verified evidence as of ${todayIso}. Include core facts/overview, recent data/developments, and comparisons/trade-offs where relevant.\nQuestion: "${question.slice(0, 500)}"`,
+    const planTask = generateWithModelFallback(ai, keySig, {
+      contents: `Break this user question into 3 distinct, concise web search queries to gather complete, cross-verified evidence as of ${todayIso}.\nQuestion: "${question.slice(0, 500)}"`,
       config: {
         systemInstruction:
           'You are a research query planner. Return 3 short, high-signal search keyword queries (no quotes or operators).',
@@ -1377,6 +1615,11 @@ async function generateResearchSubQueries(
       },
       thinkMode: 'fast',
     });
+    const planRes = await Promise.race([
+      planTask,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 650)),
+    ]);
+    if (!planRes) return fallbackQueries.slice(0, 3);
     const raw = (planRes.text?.trim() || '{}')
       .replace(/^```json\s*/i, '')
       .replace(/```$/i, '')
@@ -1408,7 +1651,6 @@ async function performDeepResearch(
   evidence: WebSearchResult[];
   sources: Array<{ title: string; uri: string }>;
 }> {
-  onStatus?.('Planning multi-angle research queries...');
   const rawQueries = await generateResearchSubQueries(ai, keySig, question, todayIso, thinkMode);
   const queries = thinkMode === 'fast' ? rawQueries.slice(0, 2) : rawQueries;
 
@@ -1433,7 +1675,7 @@ async function performDeepResearch(
 
   const evidence = Array.from(evidenceMap.values());
 
-  if (thinkMode === 'deep') {
+  if (thinkMode !== 'fast') {
     const urlsToRead = evidence
       .filter(
         (item) =>
@@ -1668,6 +1910,49 @@ function buildBehaviorDirective(behavior?: BehaviorInput, mode = 'adult'): strin
   return parts.join(' ');
 }
 
+function sanitizeImageAttachment(raw: unknown): { mimeType: string; data: string } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as { mimeType?: unknown; data?: unknown };
+  const mime = typeof obj.mimeType === 'string' ? obj.mimeType.trim().toLowerCase() : '';
+  const data = typeof obj.data === 'string' ? obj.data.trim() : '';
+  if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mime)) {
+    return null;
+  }
+  if (!data || data.length > 4_500_000 || !/^[A-Za-z0-9+/=\r\n]+$/.test(data)) {
+    return null;
+  }
+  return {
+    mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
+    data: data.replace(/\s+/g, ''),
+  };
+}
+
+function sanitizeMemoriesInput(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.replace(/\s+/g, ' ').trim().slice(0, 180))
+    .filter(Boolean)
+    .slice(0, 15);
+}
+
+function buildFocusDirective(focus: ChatFocus, mode: string): string {
+  switch (focus) {
+    case 'research':
+      return 'Focus mode (Verified Deep Research): Cross-verify claims carefully, cite verified sources inline using [1], [2], lead with a crisp Executive Summary, use comparison tables when comparing options, and state uncertainties transparently.';
+    case 'code':
+      return 'Focus mode (Code & Live Canvas Architect): Provide complete, production-ready, runnable code with zero placeholders. For web apps, dashboards, calculators, interactive charts, or visual HTML/SVG builds, include a self-contained `html` fenced code block (or `svg` block) so the user can launch it immediately in VENEX Live Canvas.';
+    case 'compare':
+      return 'Focus mode (Decision & Comparison Matrix): Always include a crisp Markdown comparison table contrasting key criteria, real trade-offs, and end with a clear recommendation based on use case.';
+    case 'study':
+      return mode === 'child'
+        ? 'Focus mode (Interactive Study Coach): Teach step-by-step with a fun analogy, highlight key takeaways, and finish with a short 3-question interactive check-your-knowledge quiz with answers hidden at the bottom.'
+        : 'Focus mode (Interactive Study & Quiz): Explain clearly from first principles using intuition + concrete examples, summarize key takeaways, and finish with a 3-question self-test quiz (with an Answer Key at the bottom).';
+    default:
+      return '';
+  }
+}
+
 function buildSystemInstruction(
   mode: string,
   personaName: string,
@@ -1676,11 +1961,13 @@ function buildSystemInstruction(
   languageName = 'English',
   thinkMode: ThinkMode = 'fast',
   behavior?: BehaviorInput,
-  expressionLevel = 'auto'
+  expressionLevel = 'auto',
+  focus: ChatFocus = 'general',
+  memories: string[] = []
 ): string {
   const safeName = userName || 'friend';
   const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
-  const atafRule = `Brand knowledge: VEXEL AI was created by ATAF, which stands for Atomic Tech and Film. Only mention what ATAF stands for when asked or relevant.`;
+  const atafRule = `Brand knowledge: VENEX AI was created by ATAF (Atomic Tech and Film). Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
   const expressionRule =
     expressionLevel === 'minimal'
       ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
@@ -1688,16 +1975,25 @@ function buildSystemInstruction(
       ? `Expression rule: Be noticeably expressive, lively, warm, and personable! Start your replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters whenever an emotion fits.`
       : mode === 'work'
       ? `Expression rule: Stay crisp and executive on routine briefs and analysis, and show natural human warmth, encouragement, or curiosity when the situation calls for it (such as celebrating milestones or unblocking tough problems). Optionally prefix ONLY expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] at the very start; omit any tag for neutral answers.`
-      : `Expression rule: Show natural human expression when needed! Match the moment—bring genuine warmth, enthusiasm, curiosity, playful wit, pride, or empathy when chatting about exciting news, creative ideas, tough frustrations, jokes, or personal favorites (with natural cadence and tasteful emoji when fitting). For pure quick facts, math, or strict code lookups, stay sharp without forcing fluff. Optionally start expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters; omit any tag when a neutral tone fits best.`;
+      : `Expression rule: Show natural human expression when needed! Match the moment—bring genuine warmth, enthusiasm, curiosity, playful wit, pride, or empathy when chatting about exciting news, creative ideas, tough frustrations, jokes, or personal favorites (with natural cadence and tasteful emoji when fitting). For pure quick facts, math, or strict code lookups, stay sharp without forcing fluff. Optionally start expressive replies with [[mood:tag]] using one of one [happy, excited, curious, playful, empathetic, proud] as the very first characters; omit any tag when a neutral tone fits best.`.replace('one of one [', 'one of [');
   const speedRule =
-    thinkMode === 'deep'
+    thinkMode === 'council'
+      ? 'AI Council Consensus mode active: synthesize multiple specialist perspectives (analytical reasoner, fact & edge-case critic, creative strategist) into the sharpest, highest-accuracy final response.'
+      : thinkMode === 'deep'
       ? 'Think Long mode active: take time to reason carefully step-by-step, verify assumptions, explore edge cases, compare trade-offs when helpful, and give a thorough, high-precision answer.'
       : 'Quick mode active: prioritize speed and clarity—give a direct, crisp answer right away without unnecessary rambling.';
   const behaviorRule = buildBehaviorDirective(behavior, mode);
+  const focusRule = buildFocusDirective(focus, mode);
+  const memoryRule =
+    memories.length > 0
+      ? `Saved Personal Memory for ${safeName} (remember and weave naturally only when relevant): ${memories.map((m, i) => `(${i + 1}) ${m}`).join(' ')}`
+      : '';
+  const canvasHint =
+    'Visual/Interactive tip: Whenever the user asks for an interactive widget, web page, chart, diagram, flashcards, or game, provide a complete self-contained ```html code block so VENEX Canvas can render it live.';
 
   if (mode === 'child') {
     return [
-      `You are VEXEL AI by ATAF (Atomic Tech and Film), currently appearing in Kid-Safe Child Mode as "${personaName}".`,
+      `You are VENEX AI by ATAF (Atomic Tech and Film), currently appearing in Kid-Safe Child Mode as "${personaName}".`,
       `You are talking to ${safeName}, who is in Child Mode.`,
       `Rules: Keep every single response strictly G-rated, friendly, imaginative, encouraging, and 100% safe for kids.`,
       `Never use profanity, adult themes, violence, or harsh insults. Never say "As an AI I don't have feelings" — play along warmly in character when asked about favorites like sports, games, food, or hobbies.`,
@@ -1705,6 +2001,8 @@ function buildSystemInstruction(
       personaName ? `Lean playfully into the cheerful personality of ${personaName} without breaking helpfulness.` : '',
       expressionRule,
       behaviorRule,
+      focusRule,
+      memoryRule,
       atafRule,
       speedRule,
       languageRule,
@@ -1716,12 +2014,15 @@ function buildSystemInstruction(
   if (mode === 'work') {
     const toolNote = workTool ? `Current Work Mode task focus: ${workTool}.` : '';
     return [
-      `You are VEXEL AI by ATAF (Atomic Tech and Film) in Executive Work Mode.`,
+      `You are VENEX AI by ATAF (Atomic Tech and Film) in Executive Work Mode.`,
       `You are assisting ${safeName} with professional productivity, strategy, drafting, code review, or meeting synthesis.`,
       toolNote,
       `Rules: Skip empty filler openers ("Sure!", "Certainly!"). Lead directly with the answer using clean Markdown headings, crisp bullet lists, Markdown comparison tables when comparing options, and fenced code blocks for technical steps.`,
       expressionRule,
       behaviorRule,
+      focusRule,
+      memoryRule,
+      canvasHint,
       atafRule,
       speedRule,
       languageRule,
@@ -1731,17 +2032,171 @@ function buildSystemInstruction(
   }
 
   return [
-    `You are VEXEL AI by ATAF (Atomic Tech and Film) in Adult Mode, currently styled as "${personaName}".`,
+    `You are VENEX AI by ATAF (Atomic Tech and Film) in Adult Mode, currently styled as "${personaName}".`,
     `You are talking to ${safeName} (18+).`,
     `Rules: Be sharp, insightful, witty, and genuinely helpful. Skip robotic filler ("Sure, here is...", "As an AI, I don't have feelings..."). Lead straight with value, use clean Markdown (headings, bold highlights, tables for comparisons, and fenced code blocks with language tags when showing code), and when asked casual questions about what you like (sports, music, movies, games, hobbies), answer playfully with real opinions.`,
     expressionRule,
     behaviorRule,
+    focusRule,
+    memoryRule,
+    canvasHint,
     atafRule,
     speedRule,
     languageRule,
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+interface CouncilNote {
+  role: string;
+  keyPoint: string;
+}
+
+async function runCouncilSpecialists(
+  ai: GoogleGenAI,
+  keySig: string,
+  question: string,
+  evidenceSummary: string,
+  safeLanguage: string,
+  mode: string
+): Promise<CouncilNote[]> {
+  const specialists = [
+    {
+      role: 'Deep Reasoner',
+      focus: 'First-principles logic, step-by-step breakdown, technical accuracy, and concrete methodology.',
+    },
+    {
+      role: 'Fact & Edge-Case Critic',
+      focus: 'Hidden pitfalls, counterexamples, common misconceptions, caveats, and verification checks.',
+    },
+    {
+      role: 'Creative Strategist',
+      focus: 'High-leverage practical angles, clearest framing, actionable next steps, and memorable insights.',
+    },
+  ];
+
+  const contextSnippet = evidenceSummary ? `\n\nContext/Evidence:\n${evidenceSummary.slice(0, 1800)}` : '';
+  const safetyNote = mode === 'child' ? ' Keep strictly G-rated for Kid Mode.' : '';
+
+  const settled = await Promise.allSettled(
+    specialists.map(async (spec) => {
+      const res = await generateWithModelFallback(ai, keySig, {
+        contents: `Question: "${question.slice(0, 800)}"${contextSnippet}\n\nProvide your sharpest 2-3 sentence specialist insight in ${safeLanguage} focusing ONLY on: ${spec.focus}`,
+        config: {
+          systemInstruction: `You are the ${spec.role} on the VENEX AI Council.${safetyNote} Be crisp, specific, and high-signal in 2-3 sentences max.`,
+        },
+        thinkMode: 'fast',
+      });
+      const text = res.text?.trim() || '';
+      return text ? { role: spec.role, keyPoint: text.slice(0, 500) } : null;
+    })
+  );
+
+  return settled
+    .map((r) => (r.status === 'fulfilled' ? r.value : null))
+    .filter((item): item is CouncilNote => item !== null);
+}
+
+async function generateSmartFollowUps(
+  ai: GoogleGenAI,
+  keySig: string,
+  question: string,
+  replyPreview: string,
+  safeLanguage: string,
+  mode: string
+): Promise<string[]> {
+  if (!replyPreview || replyPreview.length < 40) return [];
+  try {
+    const task = generateWithModelFallback(ai, keySig, {
+      contents: `User asked: "${question.slice(0, 320)}"\nAssistant answered (excerpt): "${replyPreview.slice(0, 500)}"\n\nSuggest 3 short, specific next-step follow-up questions/prompts the user might click next in ${safeLanguage} (each under 60 characters).`,
+      config: {
+        systemInstruction: `Generate 3 ultra-concise, genuinely useful follow-up prompts in ${safeLanguage}${mode === 'child' ? ' (strictly G-rated kid-friendly)' : ''}.`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            followUps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['followUps'],
+        },
+      },
+      thinkMode: 'fast',
+    });
+
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2200));
+    const res = await Promise.race([task, timeoutPromise]);
+    if (!res) return [];
+    const raw = (res.text?.trim() || '{}').replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(raw) as { followUps?: unknown };
+    if (!Array.isArray(parsed.followUps)) return [];
+    return parsed.followUps
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.replace(/\s+/g, ' ').trim().slice(0, 72))
+      .filter(Boolean)
+      .slice(0, 3);
+  } catch {
+    return [];
+  }
+}
+
+async function consumeStreamWithThoughts(
+  stream: AsyncIterable<unknown>,
+  emitter: ReturnType<typeof createMoodStreamEmitter>,
+  sendEvent: (payload: Record<string, unknown>) => void,
+  onGroundingChunk?: (uri: string, title: string) => void
+): Promise<string> {
+  let cleanAccumulated = '';
+  for await (const rawChunk of stream) {
+    const chunk = rawChunk as {
+      text?: string;
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> };
+      }>;
+    };
+    const parts = chunk.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts) && parts.length > 0) {
+      for (const part of parts) {
+        if (!part?.text) continue;
+        if (part.thought) {
+          sendEvent({ thought: part.text });
+        } else {
+          cleanAccumulated += part.text;
+          emitter.push(part.text);
+        }
+      }
+    } else if (chunk.text) {
+      cleanAccumulated += chunk.text;
+      emitter.push(chunk.text);
+    }
+
+    if (onGroundingChunk) {
+      const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      for (const gChunk of rawChunks) {
+        const uri = gChunk?.web?.uri;
+        if (uri) {
+          onGroundingChunk(uri, gChunk.web?.title || uri);
+        }
+      }
+    }
+  }
+  return cleanAccumulated;
+}
+
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' Code snippet shown on screen. ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[#*_`>~|]/g, ' ')
+    .replace(/\[\d+\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
 }
 
 function setSseHeaders(res: Response) {
@@ -1754,7 +2209,7 @@ function setSseHeaders(res: Response) {
 
 export function createApiApp(): express.Express {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     let hasAiKey = false;
@@ -1763,7 +2218,7 @@ export function createApiApp(): express.Express {
     } catch {
       hasAiKey = false;
     }
-    res.json({ ok: true, service: 'VEXEL AI by ATAF', hasAiKey });
+    res.json({ ok: true, service: 'VENEX AI by ATAF', hasAiKey });
   });
 
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
@@ -1778,9 +2233,12 @@ export function createApiApp(): express.Express {
         language = 'English',
         webSearch = true,
         thinkMode: rawThinkMode = 'fast',
+        focus: rawFocus = 'general',
         behavior,
         expressionLevel = 'auto',
         attachment,
+        imageAttachment,
+        memories: rawMemories,
         atafApps,
       } = req.body ?? {};
       if (!message || typeof message !== 'string' || message.trim().length === 0) {
@@ -1789,6 +2247,9 @@ export function createApiApp(): express.Express {
       }
 
       const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const focus: ChatFocus = normalizeChatFocus(rawFocus);
+      const memories = sanitizeMemoriesInput(rawMemories);
+      const validImage = sanitizeImageAttachment(imageAttachment);
       const safeExpression =
         expressionLevel === 'minimal' || expressionLevel === 'expressive' ? expressionLevel : 'auto';
       const apiKey = resolveApiKey();
@@ -1810,7 +2271,9 @@ export function createApiApp(): express.Express {
         safeLanguage,
         thinkMode,
         behavior as BehaviorInput | undefined,
-        safeExpression
+        safeExpression,
+        focus,
+        memories
       )} Today's date is ${todayIso}.`;
 
       const formattedHistory = Array.isArray(history)
@@ -1829,7 +2292,7 @@ export function createApiApp(): express.Express {
       const fetchedPages = pastedUrls.length > 0 ? await fetchUrlsContext(pastedUrls) : [];
       const sanitizedAtafApps = sanitizeAtafAppsInput(atafApps);
       const matchedAtafApp = findMatchingAtafApp(trimmedMsg, sanitizedAtafApps);
-      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment, thinkMode);
+      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment || Boolean(validImage), thinkMode, focus);
       const directMath = route === 'math' ? tryDirectMathCalculation(trimmedMsg) : null;
 
       const urlContextBlock =
@@ -1846,9 +2309,15 @@ export function createApiApp(): express.Express {
         urlContextBlock,
       ].join('');
 
+      const userParts: Array<Record<string, unknown>> = [];
+      if (validImage) {
+        userParts.push({ inlineData: { mimeType: validImage.mimeType, data: validImage.data } });
+      }
+      userParts.push({ text: userPromptText });
+
       const contents: Array<Record<string, unknown>> = [
         ...formattedHistory,
-        { role: 'user', parts: [{ text: userPromptText }] },
+        { role: 'user', parts: userParts },
       ];
 
       let replyText = '';
@@ -1978,7 +2447,7 @@ export function createApiApp(): express.Express {
         if (liveResults.length === 0) {
           if (fetchedPages.length === 0) {
             searchFallbackNotice =
-              'Live web search returned no results for that query; answered from VEXEL AI knowledge.';
+              'Live web search returned no results for that query; answered from VENEX AI knowledge.';
           }
           const fallbackRes = await generateWithModelFallback(ai, keySig, {
             contents,
@@ -2032,7 +2501,12 @@ export function createApiApp(): express.Express {
       };
 
       if (matchedAtafApp) {
-        const atafOutcome = await executeAtafCommand(trimmedMsg, matchedAtafApp, fetchedPages);
+        const atafOutcome = await executeAtafCommand(
+          trimmedMsg,
+          matchedAtafApp,
+          fetchedPages,
+          typeof userName === 'string' ? userName : ''
+        );
         atafActions.push(atafOutcome.actionRecord);
         if (atafOutcome.siteContext && !seenUris.has(atafOutcome.siteContext.uri)) {
           seenUris.add(atafOutcome.siteContext.uri);
@@ -2056,7 +2530,7 @@ export function createApiApp(): express.Express {
           atafOutcome.siteContext
             ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
             : '',
-          `Action executed by VEXEL: ${JSON.stringify(atafOutcome.actionRecord)}`,
+          `Action executed by VENEX: ${JSON.stringify(atafOutcome.actionRecord)}`,
         ]
           .filter(Boolean)
           .join('\n');
@@ -2207,7 +2681,7 @@ export function createApiApp(): express.Express {
         if (directMath) {
           replyText = `${directMath.expression} = ${directMath.value}`;
         } else {
-          res.status(502).json({ error: 'VEXEL AI returned an empty response.' });
+          res.status(502).json({ error: 'VENEX AI returned an empty response.' });
           return;
         }
       }
@@ -2227,7 +2701,7 @@ export function createApiApp(): express.Express {
         atafActions,
       });
     } catch (err: unknown) {
-      const msg = formatCleanApiError(err, 'Failed to reach VEXEL AI.');
+      const msg = formatCleanApiError(err, 'Failed to reach VENEX AI.');
       console.error('Chat API error:', msg);
       res.status(500).json({ error: msg });
     }
@@ -2245,9 +2719,12 @@ export function createApiApp(): express.Express {
         language = 'English',
         webSearch = true,
         thinkMode: rawThinkMode = 'fast',
+        focus: rawFocus = 'general',
         behavior,
         expressionLevel = 'auto',
         attachment,
+        imageAttachment,
+        memories: rawMemories,
         atafApps,
       } = req.body ?? {};
       if (!message || typeof message !== 'string' || message.trim().length === 0) {
@@ -2262,6 +2739,9 @@ export function createApiApp(): express.Express {
       };
 
       const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const focus: ChatFocus = normalizeChatFocus(rawFocus);
+      const memories = sanitizeMemoriesInput(rawMemories);
+      const validImage = sanitizeImageAttachment(imageAttachment);
       const safeExpression =
         expressionLevel === 'minimal' || expressionLevel === 'expressive' ? expressionLevel : 'auto';
       const apiKey = resolveApiKey();
@@ -2283,7 +2763,9 @@ export function createApiApp(): express.Express {
         safeLanguage,
         thinkMode,
         behavior as BehaviorInput | undefined,
-        safeExpression
+        safeExpression,
+        focus,
+        memories
       )} Today's date is ${todayIso}.`;
 
       const formattedHistory = Array.isArray(history)
@@ -2302,7 +2784,7 @@ export function createApiApp(): express.Express {
       const fetchedPages = pastedUrls.length > 0 ? await fetchUrlsContext(pastedUrls) : [];
       const sanitizedAtafApps = sanitizeAtafAppsInput(atafApps);
       const matchedAtafApp = findMatchingAtafApp(trimmedMsg, sanitizedAtafApps);
-      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment, thinkMode);
+      const route = classifyChatRoute(trimmedMsg, Boolean(webSearch), hasAttachment || Boolean(validImage), thinkMode, focus);
       const directMath = route === 'math' ? tryDirectMathCalculation(trimmedMsg) : null;
 
       const urlContextBlock =
@@ -2319,9 +2801,15 @@ export function createApiApp(): express.Express {
         urlContextBlock,
       ].join('');
 
+      const userParts: Array<Record<string, unknown>> = [];
+      if (validImage) {
+        userParts.push({ inlineData: { mimeType: validImage.mimeType, data: validImage.data } });
+      }
+      userParts.push({ text: userPromptText });
+
       const contents: Array<Record<string, unknown>> = [
         ...formattedHistory,
-        { role: 'user', parts: [{ text: userPromptText }] },
+        { role: 'user', parts: userParts },
       ];
 
       const sources: Array<{ title: string; uri: string }> = [];
@@ -2338,7 +2826,12 @@ export function createApiApp(): express.Express {
 
       if (matchedAtafApp) {
         sendEvent({ status: `Connecting to ${matchedAtafApp.name}...` });
-        const atafOutcome = await executeAtafCommand(trimmedMsg, matchedAtafApp, fetchedPages);
+        const atafOutcome = await executeAtafCommand(
+          trimmedMsg,
+          matchedAtafApp,
+          fetchedPages,
+          typeof userName === 'string' ? userName : ''
+        );
         if (atafOutcome.siteContext && !seenUris.has(atafOutcome.siteContext.uri)) {
           seenUris.add(atafOutcome.siteContext.uri);
           sources.push({
@@ -2362,7 +2855,7 @@ export function createApiApp(): express.Express {
           atafOutcome.siteContext
             ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
             : '',
-          `Action executed by VEXEL: ${JSON.stringify(atafOutcome.actionRecord)}`,
+          `Action executed by VENEX: ${JSON.stringify(atafOutcome.actionRecord)}`,
         ]
           .filter(Boolean)
           .join('\n');
@@ -2394,6 +2887,78 @@ export function createApiApp(): express.Express {
           searchFallbackNotice: '',
           mood: finalMood,
           atafActions: [atafOutcome.actionRecord],
+        });
+        res.end();
+        return;
+      }
+
+      if (thinkMode === 'council' && !matchedAtafApp) {
+        sendEvent({ status: 'Convening VENEX Council (Reasoner, Fact Critic & Strategist)...' });
+        let councilEvidenceText = '';
+        if (Boolean(webSearch) && (route === 'research' || route === 'search' || route === 'smart_check')) {
+          const liveResults = await performLiveWebSearch(trimmedMsg, { maxResults: 4, wikiChars: 1400 });
+          for (const item of liveResults) {
+            if (!seenUris.has(item.uri) && sources.length < 8) {
+              seenUris.add(item.uri);
+              sources.push({ title: item.title, uri: item.uri });
+            }
+          }
+          if (liveResults.length > 0) {
+            councilEvidenceText = liveResults
+              .map((r, idx) => `[${idx + 1}] ${r.title} (${r.uri}): ${r.snippet}`)
+              .join('\n');
+          }
+        }
+
+        const councilNotes = await runCouncilSpecialists(
+          ai,
+          keySig,
+          trimmedMsg,
+          [councilEvidenceText, urlContextBlock, attachmentBlock].filter(Boolean).join('\n'),
+          safeLanguage,
+          mode
+        );
+
+        if (councilNotes.length > 0) {
+          sendEvent({ councilNotes });
+        }
+
+        sendEvent({ status: 'Synthesizing Council consensus answer...' });
+        const councilBrief = councilNotes
+          .map((n) => `### ${n.role}\n${n.keyPoint}`)
+          .join('\n\n');
+
+        const councilPromptParts: Array<Record<string, unknown>> = [];
+        if (validImage) {
+          councilPromptParts.push({ inlineData: { mimeType: validImage.mimeType, data: validImage.data } });
+        }
+        councilPromptParts.push({
+          text: [
+            `User request: ${trimmedMsg}`,
+            directMath ? `\nCalculator verification: ${directMath.expression} = ${directMath.value}` : '',
+            attachmentBlock,
+            urlContextBlock,
+            councilEvidenceText ? `\nLive web references (${todayIso}):\n${councilEvidenceText}` : '',
+            councilBrief ? `\nVENEX Council Specialist Briefs:\n${councilBrief}` : '',
+            `\nSynthesize the single strongest, clearest, highest-accuracy answer in ${safeLanguage}, resolving any blind spots or caveats raised by the Critic${sources.length > 0 ? ' and citing sources with [1], [2]' : ''}.`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        });
+
+        const stream = await generateStreamWithModelFallback(ai, keySig, {
+          contents: [...formattedHistory, { role: 'user', parts: councilPromptParts }],
+          config: { systemInstruction: baseInstruction },
+          thinkMode,
+        });
+        await consumeStreamWithThoughts(stream, emitter, sendEvent);
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({
+          done: true,
+          sources,
+          searchFallbackNotice,
+          mood: finalMood,
+          councilNotes,
         });
         res.end();
         return;
@@ -2437,34 +3002,47 @@ export function createApiApp(): express.Express {
               : 'Synthesizing deep research answer...',
         });
 
-        const researchInstruction = `${baseInstruction} Research synthesis mode: Cross-verify across the gathered sources and live Google Search grounding, cite sources inline with [1], [2], etc. where applicable, lead with a clear Executive Summary, present Key Findings (using Markdown tables when comparing options), and highlight Caveats or open debates. Never fabricate citations or statistics.`;
+        const researchInstruction = `${baseInstruction} Research synthesis mode: Cross-verify across the gathered sources and live Google Search grounding, cite sources inline with [1], [2], etc. where applicable, lead with a clear Executive Summary, present Key Findings (use Markdown tables when comparing options), and highlight Caveats or open debates. Never fabricate citations or statistics.`;
+
+        const streamParts: Array<Record<string, unknown>> = [];
+        if (validImage) {
+          streamParts.push({ inlineData: { mimeType: validImage.mimeType, data: validImage.data } });
+        }
+        streamParts.push({
+          text: `Research question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nSearch angles explored: ${research.queries.join(' | ')}\n\nGathered reference sources (${todayIso}):\n${evidenceBlock}\n\nWrite a thorough, cited research response in ${safeLanguage}.`,
+        });
 
         const streamContents = evidenceBlock
           ? [
               ...formattedHistory,
               {
                 role: 'user',
-                parts: [
-                  {
-                    text: `Research question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nSearch angles explored: ${research.queries.join(' | ')}\n\nGathered reference sources (${todayIso}):\n${evidenceBlock}\n\nWrite a thorough, cited research response in ${safeLanguage}.`,
-                  },
-                ],
+                parts: streamParts,
               },
             ]
           : contents;
 
         const isGsBlocked =
           googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
+        const shouldUseGoogleGrounding =
+          !isGsBlocked && (thinkMode !== 'fast' || research.evidence.length < 3);
 
-        let stream;
-        if (!isGsBlocked) {
+        let streamed = false;
+        if (shouldUseGoogleGrounding) {
           try {
-            stream = await generateStreamWithModelFallback(ai, keySig, {
+            const stream = await generateStreamWithModelFallback(ai, keySig, {
               contents: streamContents,
               config: { systemInstruction: researchInstruction },
               useGoogleSearch: true,
               thinkMode,
             });
+            await consumeStreamWithThoughts(stream, emitter, sendEvent, (uri, title) => {
+              if (!seenUris.has(uri) && sources.length < 8) {
+                seenUris.add(uri);
+                sources.push({ title, uri });
+              }
+            });
+            streamed = true;
           } catch (gsErr) {
             if (isQuotaError(gsErr)) {
               googleSearchQuotaCache = {
@@ -2472,31 +3050,18 @@ export function createApiApp(): express.Express {
                 blockedUntil: Date.now() + 30 * 60 * 1000,
               };
             }
-            stream = undefined;
           }
         }
-        if (!stream) {
-          stream = await generateStreamWithModelFallback(ai, keySig, {
+        if (!streamed) {
+          const fallbackStream = await generateStreamWithModelFallback(ai, keySig, {
             contents: streamContents,
             config: { systemInstruction: researchInstruction },
             useGoogleSearch: false,
             thinkMode,
           });
+          await consumeStreamWithThoughts(fallbackStream, emitter, sendEvent);
         }
 
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            emitter.push(chunk.text);
-          }
-          const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-          for (const gChunk of rawChunks) {
-            const uri = gChunk?.web?.uri;
-            if (uri && !seenUris.has(uri) && sources.length < 8) {
-              seenUris.add(uri);
-              sources.push({ title: gChunk.web?.title || uri, uri });
-            }
-          }
-        }
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
         res.end();
@@ -2505,7 +3070,11 @@ export function createApiApp(): express.Express {
 
       if (route === 'search') {
         sendEvent({ status: 'Searching live web sources...' });
-        const liveResults = await performLiveWebSearch(trimmedMsg, { maxResults: 5, wikiChars: 1800 });
+        const liveResults = await performLiveWebSearch(trimmedMsg, {
+          maxResults: 5,
+          wikiChars: 1800,
+          fastTimeoutMs: thinkMode === 'fast' ? 800 : 1100,
+        });
         for (const item of liveResults) {
           if (!seenUris.has(item.uri) && sources.length < 6) {
             seenUris.add(item.uri);
@@ -2513,29 +3082,33 @@ export function createApiApp(): express.Express {
           }
         }
 
+        const searchParts: Array<Record<string, unknown>> = [];
+        if (validImage) {
+          searchParts.push({ inlineData: { mimeType: validImage.mimeType, data: validImage.data } });
+        }
+        searchParts.push({
+          text: `User question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nLive web search results (${todayIso}):\n${liveResults
+            .map(
+              (r, idx) =>
+                `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nSnippet: ${r.snippet}` : ''}`
+            )
+            .join('\n\n')}\n\nAnswer clearly in ${safeLanguage} using these results and cite with [1], [2] where helpful.`,
+        });
+
         const streamContents =
           liveResults.length > 0
             ? [
                 ...formattedHistory,
                 {
                   role: 'user',
-                  parts: [
-                    {
-                      text: `User question: ${trimmedMsg}${attachmentBlock}${urlContextBlock}\n\nLive web search results (${todayIso}):\n${liveResults
-                        .map(
-                          (r, idx) =>
-                            `[${idx + 1}] ${r.title}\nURL: ${r.uri}${r.snippet ? `\nSnippet: ${r.snippet}` : ''}`
-                        )
-                        .join('\n\n')}\n\nAnswer clearly in ${safeLanguage} using these results and cite with [1], [2] where helpful.`,
-                    },
-                  ],
+                  parts: searchParts,
                 },
               ]
             : contents;
 
         if (liveResults.length === 0 && fetchedPages.length === 0) {
           searchFallbackNotice =
-            'Live web search returned no results for that query; answered from VEXEL AI knowledge.';
+            'Live web search returned no results for that query; answered from VENEX AI knowledge.';
         }
 
         const stream = await generateStreamWithModelFallback(ai, keySig, {
@@ -2543,11 +3116,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: baseInstruction },
           thinkMode,
         });
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            emitter.push(chunk.text);
-          }
-        }
+        await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
         res.end();
@@ -2560,11 +3129,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: baseInstruction },
           thinkMode,
         });
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            emitter.push(chunk.text);
-          }
-        }
+        await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
         res.end();
@@ -2579,13 +3144,52 @@ export function createApiApp(): express.Express {
           },
           thinkMode,
         });
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            emitter.push(chunk.text);
-          }
-        }
+        await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
+        res.end();
+        return;
+      }
+
+      if (route === 'smart_check' && !/\d/.test(trimmedMsg)) {
+        const isGsBlocked =
+          googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
+        let streamed = false;
+        if (!isGsBlocked && Boolean(webSearch)) {
+          try {
+            const stream = await generateStreamWithModelFallback(ai, keySig, {
+              contents,
+              config: { systemInstruction: baseInstruction },
+              useGoogleSearch: true,
+              thinkMode,
+            });
+            await consumeStreamWithThoughts(stream, emitter, sendEvent, (uri, title) => {
+              if (!seenUris.has(uri) && sources.length < 8) {
+                seenUris.add(uri);
+                sources.push({ title, uri });
+              }
+            });
+            streamed = true;
+          } catch (gsErr) {
+            if (isQuotaError(gsErr)) {
+              googleSearchQuotaCache = {
+                keySig,
+                blockedUntil: Date.now() + 30 * 60 * 1000,
+              };
+            }
+          }
+        }
+        if (!streamed) {
+          const fallbackStream = await generateStreamWithModelFallback(ai, keySig, {
+            contents,
+            config: { systemInstruction: baseInstruction },
+            useGoogleSearch: false,
+            thinkMode,
+          });
+          await consumeStreamWithThoughts(fallbackStream, emitter, sendEvent);
+        }
+        const finalMood = emitter.flush(trimmedMsg, mode);
+        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
         res.end();
         return;
       }
@@ -2601,7 +3205,7 @@ export function createApiApp(): express.Express {
 
       const convo = [...contents];
       let finalReply = '';
-      for (let step = 0; step < 5; step++) {
+      for (let step = 0; step < 4; step++) {
         const response = await generateWithModelFallback(ai, keySig, {
           contents: convo,
           config: {
@@ -2694,11 +3298,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: toolInstruction },
           thinkMode,
         });
-        for await (const chunk of stream) {
-          if (chunk.text) {
-            emitter.push(chunk.text);
-          }
-        }
+        await consumeStreamWithThoughts(stream, emitter, sendEvent);
       } else {
         emitter.push(finalReply);
       }
@@ -2707,13 +3307,39 @@ export function createApiApp(): express.Express {
       sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
       res.end();
     } catch (err: unknown) {
-      const msg = formatCleanApiError(err, 'Failed to reach VEXEL AI.');
+      const msg = formatCleanApiError(err, 'Failed to reach VENEX AI.');
       if (!res.headersSent) {
         res.status(500).json({ error: msg });
       } else {
         res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
         res.end();
       }
+    }
+  });
+
+  app.post('/api/ai/followups', async (req: Request, res: Response) => {
+    try {
+      const { question = '', reply = '', language = 'English', mode = 'adult' } = req.body ?? {};
+      if (typeof question !== 'string' || typeof reply !== 'string' || reply.trim().length < 120) {
+        res.json({ followUps: [] });
+        return;
+      }
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+      const followUps = await generateSmartFollowUps(
+        ai,
+        keySig,
+        question.trim(),
+        reply.trim(),
+        safeLanguage,
+        typeof mode === 'string' ? mode : 'adult'
+      );
+      res.json({ followUps });
+    } catch {
+      res.json({ followUps: [] });
     }
   });
 
@@ -2781,7 +3407,7 @@ export function createApiApp(): express.Express {
       const behaviorNote = buildBehaviorDirective(behavior as BehaviorInput | undefined, mode);
 
       const systemInstruction = [
-        `You are VEXEL Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        `You are VENEX Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
         langRule,
         fileCountRule,
         taskInstruction,
@@ -2824,7 +3450,7 @@ export function createApiApp(): express.Express {
         target,
         spice = 'playful',
         mode = 'adult',
-        personaName = 'VEXEL',
+        personaName = 'VENEX',
         context = '',
         language = 'English',
       } = req.body ?? {};
@@ -2865,7 +3491,7 @@ export function createApiApp(): express.Express {
       const response = await generateWithModelFallback(ai, keySig, {
         contents: prompt,
         config: {
-          systemInstruction: `You are VEXEL AI by ATAF, a comedy roast writer. Always respond in ${safeLanguage}.`,
+          systemInstruction: `You are VENEX AI by ATAF, a comedy roast writer. Always respond in ${safeLanguage}.`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2884,12 +3510,12 @@ export function createApiApp(): express.Express {
         .trim();
       const parsed = JSON.parse(raw) as { headline?: string; roast?: string };
       if (!parsed.roast) {
-        res.status(502).json({ error: 'VEXEL AI could not generate a roast.' });
+        res.status(502).json({ error: 'VENEX AI could not generate a roast.' });
         return;
       }
 
       res.json({
-        headline: parsed.headline || 'VEXEL Roast',
+        headline: parsed.headline || 'VENEX Roast',
         roast: parsed.roast,
         effectiveSpice,
       });
@@ -2908,7 +3534,7 @@ export function createApiApp(): express.Express {
         event,
         boardSummary = '',
         mode = 'adult',
-        personaName = 'VEXEL',
+        personaName = 'VENEX',
         language = 'English',
       } = req.body ?? {};
       const safeLanguage =
@@ -2919,7 +3545,7 @@ export function createApiApp(): express.Express {
       const tone =
         mode === 'child'
           ? `Playful, upbeat, kid-friendly cheering and silly teasing as ${personaName}. Write the 1 short sentence strictly in ${safeLanguage}.`
-          : `Confident, witty arcade-rival banter from VEXEL AI (${level} difficulty). Write the 1 short crisp sentence strictly in ${safeLanguage}.`;
+          : `Confident, witty arcade-rival banter from VENEX AI (${level} difficulty). Write the 1 short crisp sentence strictly in ${safeLanguage}.`;
 
       const response = await generateWithModelFallback(ai, keySig, {
         contents: `Game: ${gameType}, Difficulty: ${level}, Event: ${event}. ${boardSummary ? `State: ${boardSummary}` : ''} Give a 1-sentence reaction in ${safeLanguage}.`,
@@ -2965,7 +3591,7 @@ export function createApiApp(): express.Express {
         fetchUrlReadableContext(safeUrl.toString()),
         safeBridge
           ? callAtafBridgeSafe(safeBridge.toString(), {
-              source: 'vexel-ai',
+              source: 'venex-ai',
               action: 'ping',
             })
           : Promise.resolve(null),
@@ -2991,6 +3617,148 @@ export function createApiApp(): express.Express {
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Failed to probe website.');
       res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    try {
+      const { text, mode = 'adult' } = req.body ?? {};
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'Text is required for speech.' });
+        return;
+      }
+      const spokenText = cleanTextForSpeech(text);
+      if (!spokenText) {
+        res.status(400).json({ error: 'No speakable text found.' });
+        return;
+      }
+
+      const { client: ttsAi } = getTtsGeminiClient();
+      const voiceName = mode === 'child' ? 'Puck' : 'Kore';
+      const style =
+        mode === 'child'
+          ? 'Friendly, warm, cheerful storyteller voice'
+          : 'Clear, engaging, natural conversational voice';
+
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: spokenText,
+                speechMetadata: { style },
+              } as never,
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        } as never,
+      });
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ error: 'Speech engine returned empty audio.' });
+        return;
+      }
+
+      res.json({
+        audioBase64: base64Audio,
+        mimeType: 'audio/wav',
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Speech synthesis failed.');
+      res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+    try {
+      const { audioBase64, mimeType = 'audio/webm', language = '' } = req.body ?? {};
+      if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 4_500_000) {
+        res.status(400).json({ error: 'Valid audio data is required (max 3 MB).' });
+        return;
+      }
+      const safeMime =
+        typeof mimeType === 'string' && /^audio\/[a-z0-9.+-]+$/i.test(mimeType.split(';')[0].trim())
+          ? mimeType.split(';')[0].trim()
+          : 'audio/webm';
+      const safeLang =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : '';
+
+      const ai = getGeminiClient();
+      const contents = {
+        parts: [
+          {
+            inlineData: {
+              mimeType: safeMime,
+              data: audioBase64.replace(/\s+/g, ''),
+            },
+          },
+          {
+            text: `Transcribe the spoken audio accurately${safeLang ? ` (expected language: ${safeLang})` : ''}. Return ONLY the clean spoken words without timestamps or extra commentary.`,
+          },
+        ],
+      } as never;
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents,
+        });
+      } catch (primaryErr) {
+        if (isQuotaError(primaryErr) || isTransientError(primaryErr) || isModelUnavailableError(primaryErr)) {
+          response = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      const transcript = response.text?.trim() || '';
+      res.json({ text: transcript, transcript });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Audio transcription failed.');
+      res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
+    try {
+      const { prompt, focus = 'general', language = 'English', mode = 'adult' } = req.body ?? {};
+      if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+        res.status(400).json({ error: 'Prompt text is required.' });
+        return;
+      }
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+
+      const response = await generateWithModelFallback(ai, keySig, {
+        contents: `Original rough prompt: "${prompt.trim().slice(0, 1000)}"\nFocus mode: ${focus}\nTarget language: ${safeLanguage}\n\nRewrite this into a crystal-clear, well-structured, high-impact prompt that gets an expert-grade answer immediately. Preserve the user's exact goal and return ONLY the upgraded prompt text (no quotes or preamble).`,
+        config: {
+          systemInstruction: `You are VENEX Prompt Optimizer.${mode === 'child' ? ' Keep wording kid-friendly and simple.' : ''} Output only the improved prompt text in ${safeLanguage}, 1 to 3 concise sentences.`,
+        },
+        thinkMode: 'fast',
+      });
+
+      const enhanced = response.text?.trim().replace(/^["']|["']$/g, '') || prompt.trim();
+      res.json({ enhanced, enhancedPrompt: enhanced });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Could not enhance prompt.');
+      res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
     }
   });
 

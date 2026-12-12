@@ -2,6 +2,7 @@ export type AccountMode = 'child' | 'adult' | 'work';
 
 export type AppLanguage =
   | 'en'
+  | 'la'
   | 'es'
   | 'fr'
   | 'de'
@@ -15,7 +16,7 @@ export type AppLanguage =
 
 export type RoastSpice = 'kid-safe' | 'playful' | 'savage' | 'work-banter';
 
-export type GameType = 'tictactoe' | 'chess' | 'connect4';
+export type GameType = 'tictactoe' | 'chess' | 'connect4' | 'battleship' | 'checkers' | 'reversi';
 
 export type GameLevel = 'easy' | 'medium' | 'hard';
 
@@ -152,6 +153,7 @@ export interface AtafActionRecord {
   appId: string;
   appName: string;
   actionType: AtafActionType;
+  sender?: string;
   recipient: string;
   payload: string;
   status: AtafActionStatus;
@@ -175,6 +177,13 @@ export interface ConnectedAtafApp {
   isBuiltIn?: boolean;
 }
 
+export type ChatFocus = 'general' | 'research' | 'code' | 'compare' | 'study';
+
+export interface CouncilNote {
+  role: string;
+  keyPoint: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -183,9 +192,13 @@ export interface ChatMessage {
   sources?: ChatSource[];
   mood?: AiMood;
   atafActions?: AtafActionRecord[];
+  thought?: string;
+  councilNotes?: CouncilNote[];
+  followUps?: string[];
+  imageDataUrl?: string;
 }
 
-export type ThinkMode = 'fast' | 'deep';
+export type ThinkMode = 'fast' | 'deep' | 'council';
 
 export type AiActStyle =
   | 'balanced'

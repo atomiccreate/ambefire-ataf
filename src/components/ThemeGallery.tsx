@@ -1,13 +1,15 @@
 import React from 'react';
 import { Lock, Check, Sparkles } from 'lucide-react';
 import { ADULT_THEMES, KID_THEMES, WORK_THEMES, calculateAge } from '../themes';
-import { AccountMode, ThemeDefinition } from '../types';
+import { AccountMode, AppLanguage, ThemeDefinition } from '../types';
+import { getTranslations } from '../i18n';
 import { MascotAvatar } from './Branding';
 
 interface ThemeGalleryProps {
   activeTheme: ThemeDefinition;
   mode: AccountMode;
   birthDate: string;
+  language?: AppLanguage;
   onSelectTheme: (theme: ThemeDefinition) => void;
   onSimulateTurn18: () => void;
 }
@@ -16,25 +18,22 @@ export function ThemeGallery({
   activeTheme,
   mode,
   birthDate,
+  language = 'en',
   onSelectTheme,
   onSimulateTurn18,
 }: ThemeGalleryProps) {
   const age = calculateAge(birthDate);
   const isMinor = age < 18 || mode === 'child';
+  const t = getTranslations(language);
 
   return (
     <div className="space-y-8">
       {/* Age Check & 18+ Auto-Transition Banner */}
       <div className={`rounded-xl border ${activeTheme.border} ${activeTheme.bgSurface} p-5 flex flex-wrap items-center justify-between gap-4`}>
         <div className="space-y-1">
-          <h2 className="text-lg font-bold font-display">
-            Themes & Age-Adaptive Experience
-          </h2>
+          <h2 className="text-lg font-bold font-display">{t.themes.title}</h2>
           <p className={`text-xs ${activeTheme.textSecondary}`}>
-            Current Age Check: <strong className="font-mono">{age}</strong> years old ·{' '}
-            {isMinor
-              ? 'Child Mode themes active (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup). Adult themes unlock automatically at age 18.'
-              : 'Adult & Work themes unlocked! You can also preview any Kid theme anytime.'}
+            {t.themes.ageCheckSummary(age)} · {isMinor ? t.themes.minorDesc : t.themes.adultDesc}
           </p>
         </div>
         {isMinor && (
@@ -44,7 +43,7 @@ export function ThemeGallery({
             className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Test Turn-18 Upgrade
+            {t.themes.testTurn18}
           </button>
         )}
       </div>
@@ -52,14 +51,13 @@ export function ThemeGallery({
       {/* Kid Themes Section */}
       <section className="space-y-3">
         <div>
-          <h3 className="text-base font-bold font-display">Kid Mode Mascot Themes</h3>
-          <p className={`text-xs ${activeTheme.textSecondary}`}>
-            Playful companion themes designed for younger users.
-          </p>
+          <h3 className="text-base font-bold font-display">{t.themes.kidSectionTitle}</h3>
+          <p className={`text-xs ${activeTheme.textSecondary}`}>{t.themes.kidSectionDesc}</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {KID_THEMES.map((item) => {
             const isSelected = activeTheme.id === item.id;
+            const tagline = t.themeTaglines[item.id] || item.tagline;
             return (
               <button
                 key={item.id}
@@ -81,7 +79,7 @@ export function ThemeGallery({
                 </div>
                 <div>
                   <div className="text-sm font-bold font-display">{item.name}</div>
-                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{item.tagline}</p>
+                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{tagline}</p>
                 </div>
               </button>
             );
@@ -92,15 +90,14 @@ export function ThemeGallery({
       {/* Adult Themes Section */}
       <section className="space-y-3">
         <div>
-          <h3 className="text-base font-bold font-display">Adult Themes (18+)</h3>
-          <p className={`text-xs ${activeTheme.textSecondary}`}>
-            Distinct, high-contrast themes unlocked automatically when a user turns 18.
-          </p>
+          <h3 className="text-base font-bold font-display">{t.themes.adultSectionTitle}</h3>
+          <p className={`text-xs ${activeTheme.textSecondary}`}>{t.themes.adultSectionDesc}</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {ADULT_THEMES.map((item) => {
             const isSelected = activeTheme.id === item.id;
             const locked = age < 18;
+            const tagline = t.themeTaglines[item.id] || item.tagline;
             return (
               <button
                 key={item.id}
@@ -134,7 +131,7 @@ export function ThemeGallery({
                 </div>
                 <div>
                   <div className="text-sm font-bold font-display">{item.name}</div>
-                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{item.tagline}</p>
+                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{tagline}</p>
                 </div>
               </button>
             );
@@ -145,15 +142,14 @@ export function ThemeGallery({
       {/* Work Theme Section */}
       <section className="space-y-3">
         <div>
-          <h3 className="text-base font-bold font-display">Work Mode Theme</h3>
-          <p className={`text-xs ${activeTheme.textSecondary}`}>
-            Clean daylight workspace built for focus and executive workflows.
-          </p>
+          <h3 className="text-base font-bold font-display">{t.themes.workSectionTitle}</h3>
+          <p className={`text-xs ${activeTheme.textSecondary}`}>{t.themes.workSectionDesc}</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {WORK_THEMES.map((item) => {
             const isSelected = activeTheme.id === item.id;
             const locked = age < 18;
+            const tagline = t.themeTaglines[item.id] || item.tagline;
             return (
               <button
                 key={item.id}
@@ -187,7 +183,7 @@ export function ThemeGallery({
                 </div>
                 <div>
                   <div className="text-sm font-bold font-display">{item.name}</div>
-                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{item.tagline}</p>
+                  <p className={`text-xs mt-0.5 ${activeTheme.textSecondary}`}>{tagline}</p>
                 </div>
               </button>
             );

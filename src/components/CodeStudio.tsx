@@ -9,12 +9,13 @@ import {
   Trash2,
   Zap,
   Brain,
+  Users,
   Square,
   Upload,
   FileCode2,
 } from 'lucide-react';
 import { AccountMode, AiBehaviorConfig, AppLanguage, ThemeDefinition, ThinkMode } from '../types';
-import { getLanguageOption, getTranslations } from '../i18n';
+import { formatLocalizedTime, getLanguageOption, getTranslations } from '../i18n';
 import { RichMessage } from './RichMessage';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
 
@@ -91,7 +92,6 @@ function parseGeneratedOutput(markdown: string): {
     consumedRanges.push([match.index, blockRegex.lastIndex]);
   }
 
-  // Fallback if model returned fenced code blocks without "### File:" headers
   if (files.length === 0) {
     const plainFenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)(?:\n```|$)/g;
     while ((match = plainFenceRegex.exec(markdown)) !== null) {
@@ -107,7 +107,6 @@ function parseGeneratedOutput(markdown: string): {
     }
   }
 
-  // Build explanation from non-consumed markdown text
   let explanation = '';
   if (consumedRanges.length === 0) {
     explanation = markdown.trim();
@@ -233,7 +232,7 @@ export function CodeStudio({
     e.target.value = '';
     if (!file) return;
     if (file.size > 300_000) {
-      setError('Code file must be under 300 KB.');
+      setError(t.code.errFileSize);
       return;
     }
     const reader = new FileReader();
@@ -339,10 +338,7 @@ export function CodeStudio({
           fileCount: fileCountInput.trim(),
           task,
           rawOutput: accumulated,
-          createdAt: new Date().toLocaleTimeString(langOpt.locale, {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
+          createdAt: formatLocalizedTime(new Date(), language),
         };
         setHistory((prev) => [entry, ...prev].slice(0, 12));
         playCompletionDing(completionDing);
@@ -369,7 +365,7 @@ export function CodeStudio({
   const handleDownload = () => {
     const content = activeFile ? activeFile.code : rawOutput;
     if (!content) return;
-    const filename = activeFile ? activeFile.name.split('/').pop() || 'vexel-snippet.txt' : 'vexel-snippet.txt';
+    const filename = activeFile ? activeFile.name.split('/').pop() || 'venex-snippet.txt' : 'venex-snippet.txt';
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -392,78 +388,83 @@ export function CodeStudio({
             </div>
           </div>
 
-          {/* Quick vs Think Long Toggle */}
+          {/* 3-Mode Thinking Toggle */}
           <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
             <button
               type="button"
               onClick={() => setThinkMode('fast')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'fast'
                   ? `${theme.accentBg} text-white`
                   : `${theme.textSecondary} hover:opacity-100`
               }`}
-              title="Quick code generation"
             >
               <Zap className="w-3 h-3" />
-              Quick
+              {t.code.quick}
             </button>
             <button
               type="button"
               onClick={() => setThinkMode('deep')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'deep'
                   ? 'bg-indigo-600 text-white'
                   : `${theme.textSecondary} hover:opacity-100`
               }`}
-              title="Think long about architecture and edge cases"
             >
               <Brain className="w-3 h-3" />
-              Think Long
+              {t.code.thinkLong}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThinkMode('council')}
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                thinkMode === 'council'
+                  ? 'bg-emerald-600 text-white'
+                  : `${theme.textSecondary} hover:opacity-100`
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              {t.code.council}
             </button>
           </div>
         </div>
 
         {/* Task Mode Selector */}
         <div className={`grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-          {([
-            { id: 'generate', label: 'Generate' },
-            { id: 'fix', label: 'Fix Bug' },
-            { id: 'explain', label: 'Refactor' },
-            { id: 'tests', label: 'Unit Tests' },
-          ] as Array<{ id: CodeTask; label: string }>).map((item) => (
+          {(['generate', 'fix', 'explain', 'tests'] as CodeTask[]).map((taskId) => (
             <button
-              key={item.id}
+              key={taskId}
               type="button"
-              onClick={() => setTask(item.id)}
+              onClick={() => setTask(taskId)}
               className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                task === item.id
+                task === taskId
                   ? `${theme.accentBg} text-white`
                   : `${theme.textSecondary} hover:opacity-100`
               }`}
             >
-              {item.label}
+              {t.code.tasks[taskId]}
             </button>
           ))}
         </div>
 
-        {/* User-Controlled Language & File Count (Free-Form, No Preset Options) */}
+        {/* User-Controlled Language & File Count */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className={`block text-xs font-semibold ${theme.textSecondary}`}>
-              Language / Stack (you decide)
+              {t.code.langStackLabel}
             </label>
             <input
               type="text"
               value={targetLang}
               onChange={(e) => setTargetLang(e.target.value)}
-              placeholder="Any (e.g. Python, Rust, React)"
+              placeholder={t.code.langStackPlaceholder}
               className={`w-full px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
             />
           </div>
 
           <div className="space-y-1">
             <label className={`block text-xs font-semibold ${theme.textSecondary}`}>
-              Number of Files (you decide)
+              {t.code.fileCountLabel}
             </label>
             <input
               type="number"
@@ -471,7 +472,7 @@ export function CodeStudio({
               max={12}
               value={fileCountInput}
               onChange={(e) => setFileCountInput(e.target.value)}
-              placeholder="Auto / prompt decides"
+              placeholder={t.code.fileCountPlaceholder}
               className={`w-full px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
             />
           </div>
@@ -487,7 +488,7 @@ export function CodeStudio({
         >
           <div className="flex items-center justify-between gap-2">
             <span className={`text-xs font-semibold ${theme.textSecondary}`}>
-              Prompt & File Instructions
+              {t.code.promptInstrLabel}
             </span>
             <input
               ref={fileInputRef}
@@ -502,7 +503,7 @@ export function CodeStudio({
               className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
             >
               <Upload className="w-3 h-3" />
-              Load File
+              {t.code.loadFile}
             </button>
           </div>
 
@@ -511,15 +512,7 @@ export function CodeStudio({
             required
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder={
-              task === 'fix'
-                ? 'Paste your buggy code and describe what needs fixing...'
-                : task === 'explain'
-                ? 'Paste code to refactor, optimize, or explain...'
-                : task === 'tests'
-                ? 'Paste code to write unit tests for...'
-                : 'Describe what to build, which language(s) to use, and how many files if needed (e.g., "Build a 3-file app with index.html, style.css, and app.js")...'
-            }
+            placeholder={t.code.placeholders[task]}
             className={`w-full p-3.5 text-sm font-mono rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
           />
 
@@ -536,7 +529,7 @@ export function CodeStudio({
               className="w-full py-2.5 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
-              Stop Streaming
+              {t.code.stopStreaming}
             </button>
           ) : (
             <button
@@ -563,7 +556,7 @@ export function CodeStudio({
                 className="text-[11px] text-red-400 hover:underline flex items-center gap-1"
               >
                 <Trash2 className="w-3 h-3" />
-                Clear
+                {t.common.clear}
               </button>
             </div>
             <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
@@ -645,7 +638,7 @@ export function CodeStudio({
           </div>
         </div>
 
-        {/* File Tabs Bar when 1+ files are generated */}
+        {/* File Tabs Bar */}
         {files.length > 0 && viewMode === 'code' && (
           <div className={`px-4 py-2 border-b ${theme.border} ${theme.bgSubtle} flex items-center gap-1.5 overflow-x-auto`}>
             {files.map((file, idx) => (
@@ -674,7 +667,7 @@ export function CodeStudio({
             </div>
           ) : viewMode === 'preview' && canPreviewHtml ? (
             <iframe
-              title="HTML Live Preview"
+              title={t.code.preview}
               sandbox="allow-scripts"
               srcDoc={previewDoc}
               className="w-full flex-1 min-h-[540px] bg-white"
@@ -688,7 +681,7 @@ export function CodeStudio({
               ) : null}
               {(explanation || (!activeFile && rawOutput)) && (
                 <div className="p-5">
-                  <RichMessage text={explanation || rawOutput} theme={theme} />
+                  <RichMessage text={explanation || rawOutput} theme={theme} language={language} />
                 </div>
               )}
             </div>

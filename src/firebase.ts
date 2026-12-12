@@ -150,7 +150,7 @@ export function sanitizeUserProfilePayload(profile: UserProfile): UserProfile {
   return {
     uid: sanitizeId(profile.uid),
     displayName: (profile.displayName || 'Player').trim().slice(0, 80),
-    email: (profile.email || 'user@vexel.local').trim().slice(0, 160),
+    email: (profile.email || 'user@venex.local').trim().slice(0, 160),
     birthDate: /^\d{4}-\d{2}-\d{2}$/.test(profile.birthDate) ? profile.birthDate : '2000-01-01',
     accountMode: profile.accountMode,
     themeId: profile.themeId.replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'obsidian-volt',

@@ -54,14 +54,18 @@ export function loadAppSettings(storageKey: string): AppSettings {
       }
       return {
         ...DEFAULT_APP_SETTINGS,
-        defaultThinkMode: legacyThink === 'deep' ? 'deep' : 'fast',
+        defaultThinkMode:
+          legacyThink === 'deep' || legacyThink === 'council' ? legacyThink : 'fast',
         behavior: legacyBehavior,
       };
     }
 
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
-      defaultThinkMode: parsed.defaultThinkMode === 'deep' ? 'deep' : 'fast',
+      defaultThinkMode:
+        parsed.defaultThinkMode === 'deep' || parsed.defaultThinkMode === 'council'
+          ? parsed.defaultThinkMode
+          : 'fast',
       behavior: {
         style:
           parsed.behavior?.style && VALID_STYLES.has(parsed.behavior.style)

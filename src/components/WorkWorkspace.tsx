@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Briefcase, Send, CheckSquare, FileText, Mail, Code2, Zap, Brain, ExternalLink } from 'lucide-react';
+import {
+  Briefcase,
+  Send,
+  CheckSquare,
+  FileText,
+  Mail,
+  Code2,
+  Zap,
+  Brain,
+  Users,
+  ExternalLink,
+} from 'lucide-react';
 import { AiBehaviorConfig, AppLanguage, ChatSource, ThemeDefinition, ThinkMode } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
 import { RichMessage } from './RichMessage';
@@ -14,31 +25,13 @@ interface WorkWorkspaceProps {
   completionDing?: boolean;
 }
 
-const WORK_TEMPLATES = [
-  {
-    id: 'summary',
-    label: 'Meeting Summarizer',
-    icon: FileText,
-    placeholder: 'Paste raw meeting notes or bullets to extract decisions, owners, and deadlines...',
-  },
-  {
-    id: 'email',
-    label: 'Executive Email Drafter',
-    icon: Mail,
-    placeholder: 'Describe who you are writing to and the key point you need to land clearly...',
-  },
-  {
-    id: 'review',
-    label: 'Spec & Code Reviewer',
-    icon: Code2,
-    placeholder: 'Paste a technical spec, architecture snippet, or PR summary for risk review...',
-  },
-  {
-    id: 'priority',
-    label: 'Daily Priority Plan',
-    icon: CheckSquare,
-    placeholder: 'List your tasks and deadlines today; VEXEL will rank them by impact...',
-  },
+type WorkToolId = 'summary' | 'email' | 'review' | 'priority';
+
+const WORK_TOOL_ICONS: Array<{ id: WorkToolId; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'summary', icon: FileText },
+  { id: 'email', icon: Mail },
+  { id: 'review', icon: Code2 },
+  { id: 'priority', icon: CheckSquare },
 ];
 
 export function WorkWorkspace({
@@ -49,7 +42,7 @@ export function WorkWorkspace({
   behavior,
   completionDing = true,
 }: WorkWorkspaceProps) {
-  const [selectedTool, setSelectedTool] = useState(WORK_TEMPLATES[0]);
+  const [selectedToolId, setSelectedToolId] = useState<WorkToolId>('summary');
   const [thinkMode, setThinkMode] = useState<ThinkMode>(defaultThinkMode);
   const [promptInput, setPromptInput] = useState('');
   const [output, setOutput] = useState('');
@@ -63,6 +56,8 @@ export function WorkWorkspace({
   useEffect(() => {
     setThinkMode(defaultThinkMode);
   }, [defaultThinkMode]);
+
+  const activeTemplate = t.work.templates[selectedToolId];
 
   const runWorkTool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,11 +74,11 @@ export function WorkWorkspace({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: `[${selectedTool.label}] ${promptInput.trim()}`,
+          message: `[${activeTemplate.label}] ${promptInput.trim()}`,
           mode: 'work',
           personaName: 'Executive Slate',
           userName,
-          workTool: selectedTool.label,
+          workTool: activeTemplate.label,
           language: langOpt.aiLanguageName,
           webSearch: true,
           thinkMode,
@@ -169,9 +164,7 @@ export function WorkWorkspace({
             <Briefcase className="w-6 h-6 text-blue-600 shrink-0" />
             <div>
               <h2 className="text-xl font-bold font-display">{t.work.title}</h2>
-              <p className={`text-xs ${theme.textSecondary}`}>
-                {t.work.subtitle}
-              </p>
+              <p className={`text-xs ${theme.textSecondary}`}>{t.work.subtitle}</p>
             </div>
           </div>
 
@@ -179,46 +172,58 @@ export function WorkWorkspace({
             <button
               type="button"
               onClick={() => setThinkMode('fast')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'fast'
                   ? `${theme.accentBg} text-white`
                   : `${theme.textSecondary} hover:opacity-100`
               }`}
             >
               <Zap className="w-3 h-3" />
-              Quick
+              {t.work.quick}
             </button>
             <button
               type="button"
               onClick={() => setThinkMode('deep')}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'deep'
                   ? 'bg-indigo-600 text-white'
                   : `${theme.textSecondary} hover:opacity-100`
               }`}
             >
               <Brain className="w-3 h-3" />
-              Think Long
+              {t.work.thinkLong}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThinkMode('council')}
+              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                thinkMode === 'council'
+                  ? 'bg-emerald-600 text-white'
+                  : `${theme.textSecondary} hover:opacity-100`
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              {t.work.council}
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          {WORK_TEMPLATES.map((tool) => {
-            const Icon = tool.icon;
+          {WORK_TOOL_ICONS.map(({ id, icon: Icon }) => {
+            const tpl = t.work.templates[id];
             return (
               <button
-                key={tool.id}
+                key={id}
                 type="button"
-                onClick={() => setSelectedTool(tool)}
+                onClick={() => setSelectedToolId(id)}
                 className={`p-3 rounded-lg border text-left transition-colors space-y-1 ${
-                  selectedTool.id === tool.id
+                  selectedToolId === id
                     ? 'bg-blue-600 text-white border-blue-600'
                     : `${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                <div className="text-xs font-semibold">{tool.label}</div>
+                <div className="text-xs font-semibold">{tpl.label}</div>
               </button>
             );
           })}
@@ -230,7 +235,7 @@ export function WorkWorkspace({
             required
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
-            placeholder={selectedTool.placeholder}
+            placeholder={activeTemplate.placeholder}
             className={`w-full p-3.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
           />
           {error && (
@@ -244,25 +249,27 @@ export function WorkWorkspace({
             className={`w-full py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2`}
           >
             <Send className="w-4 h-4" />
-            {loading ? t.work.drafting : `Run ${selectedTool.label}`}
+            {loading ? t.work.drafting : `${t.work.runPrefix} ${activeTemplate.label}`}
           </button>
         </form>
       </div>
 
       <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} p-6 min-h-[420px] flex flex-col`}>
         <div className={`pb-3 mb-4 border-b ${theme.border} flex items-center justify-between`}>
-          <h3 className="text-base font-bold font-display">{selectedTool.label} {t.work.outputSuffix}</h3>
+          <h3 className="text-base font-bold font-display">
+            {activeTemplate.label} {t.work.outputSuffix}
+          </h3>
           <span className={`text-xs ${theme.textSecondary}`}>Executive Slate</span>
         </div>
         {output ? (
           <div className="flex-1 space-y-4">
             <div className="text-sm leading-relaxed">
-              <RichMessage text={output} theme={theme} />
+              <RichMessage text={output} theme={theme} sources={sources} language={language} />
             </div>
             {sources.length > 0 && (
               <div className={`pt-3 border-t ${theme.border} space-y-1.5`}>
                 <div className={`text-xs font-semibold ${theme.textSecondary}`}>
-                  Verified Sources ({sources.slice(0, 8).length})
+                  {t.work.verifiedSources} ({sources.slice(0, 8).length})
                 </div>
                 <div className="flex flex-col gap-1">
                   {sources.slice(0, 8).map((src, idx) => (
@@ -284,7 +291,7 @@ export function WorkWorkspace({
           </div>
         ) : (
           <div className={`flex-1 flex items-center justify-center text-sm text-center ${theme.textSecondary}`}>
-            {loading ? (statusNote || t.work.drafting) : t.work.emptyOutput}
+            {loading ? statusNote || t.work.drafting : t.work.emptyOutput}
           </div>
         )}
       </div>

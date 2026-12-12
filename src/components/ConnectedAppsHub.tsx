@@ -15,14 +15,16 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
-import { AtafActionRecord, ConnectedAtafApp, ThemeDefinition } from '../types';
-import { normalizeSafeHttpUrl } from '../atafApps';
+import { AppLanguage, AtafActionRecord, ConnectedAtafApp, ThemeDefinition } from '../types';
+import { getDefaultBridgeUrl, normalizeSafeHttpUrl } from '../atafApps';
+import { getTranslations } from '../i18n';
 
 interface ConnectedAppsHubProps {
   theme: ThemeDefinition;
   apps: ConnectedAtafApp[];
   actions: AtafActionRecord[];
   isCloudSynced: boolean;
+  language?: AppLanguage;
   onSaveApp: (app: ConnectedAtafApp) => Promise<void> | void;
   onDeleteApp: (appId: string) => Promise<void> | void;
   onRunPrompt: (prompt: string) => void;
@@ -44,40 +46,17 @@ function getCategoryIcon(category: ConnectedAtafApp['category']) {
   return Globe;
 }
 
-function getActionStatusMeta(status: AtafActionRecord['status']): { label: string; cls: string } {
-  switch (status) {
-    case 'sent_live':
-      return {
-        label: 'Sent Live',
-        cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40',
-      };
-    case 'queued_handoff':
-      return {
-        label: 'Ready to Send',
-        cls: 'bg-blue-500/15 text-blue-400 border-blue-500/40',
-      };
-    case 'synced_read':
-      return {
-        label: 'Synced',
-        cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40',
-      };
-    default:
-      return {
-        label: 'Needs Sync',
-        cls: 'bg-amber-500/15 text-amber-400 border-amber-500/40',
-      };
-  }
-}
-
 export function ConnectedAppsHub({
   theme,
   apps,
   actions,
   isCloudSynced,
+  language = 'en',
   onSaveApp,
   onDeleteApp,
   onRunPrompt,
 }: ConnectedAppsHubProps) {
+  const t = getTranslations(language);
   const [editingId, setEditingId] = useState<string | null>('chatterchap');
   const [drafts, setDrafts] = useState<Record<string, ConnectedAtafApp>>({});
   const [contactsInputMap, setContactsInputMap] = useState<Record<string, string>>({});
@@ -96,16 +75,32 @@ export function ConnectedAppsHub({
   const [formError, setFormError] = useState('');
   const [showBridgeSpec, setShowBridgeSpec] = useState(false);
 
-  const getDraft = (app: ConnectedAtafApp): ConnectedAtafApp => drafts[app.id] ?? app;
-
-  const startEditing = (app: ConnectedAtafApp) => {
-    setEditingId((prev) => (prev === app.id ? null : app.id));
-    setDrafts((prev) => ({ ...prev, [app.id]: prev[app.id] ?? { ...app } }));
-    setContactsInputMap((prev) => ({
-      ...prev,
-      [app.id]: prev[app.id] ?? app.contacts.join(', '),
-    }));
+  const getActionStatusMeta = (status: AtafActionRecord['status']): { label: string; cls: string } => {
+    switch (status) {
+      case 'sent_live':
+        return {
+          label: t.chat.sentLive,
+          cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40',
+        };
+      case 'queued_handoff':
+        return {
+          label: t.chat.readyToSend,
+          cls: 'bg-blue-500/15 text-blue-400 border-blue-500/40',
+        };
+      case 'synced_read':
+        return {
+          label: t.chat.synced,
+          cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40',
+        };
+      default:
+        return {
+          label: t.chat.needsSync,
+          cls: 'bg-amber-500/15 text-amber-400 border-amber-500/40',
+        };
+    }
   };
+
+  const getDraft = (app: ConnectedAtafApp): ConnectedAtafApp => drafts[app.id] ?? app;
 
   const updateDraftField = <K extends keyof ConnectedAtafApp>(
     app: ConnectedAtafApp,
@@ -119,25 +114,20 @@ export function ConnectedAppsHub({
     }));
   };
 
-  const handleSaveCard = async (app: ConnectedAtafApp) => {
-    const draft = getDraft(app);
+  const buildValidatedUpdatedApp = (
+    app: ConnectedAtafApp,
+    overrideDraft?: ConnectedAtafApp
+  ): ConnectedAtafApp | { error: string } => {
+    const draft = overrideDraft ?? getDraft(app);
     const safeUrl = normalizeSafeHttpUrl(draft.url);
     if (!safeUrl) {
-      setProbeMap((prev) => ({
-        ...prev,
-        [app.id]: { loading: false, error: 'Website URL must be a valid https:// or http:// address.' },
-      }));
-      return;
+      return { error: 'Website URL must be a valid https:// or http:// address.' };
     }
 
     const rawBridge = draft.bridgeUrl.trim();
     const safeBridge = rawBridge ? normalizeSafeHttpUrl(rawBridge) : '';
     if (rawBridge && !safeBridge) {
-      setProbeMap((prev) => ({
-        ...prev,
-        [app.id]: { loading: false, error: 'Bridge URL must start with https:// or http://.' },
-      }));
-      return;
+      return { error: 'Bridge URL must start with https:// or http://.' };
     }
 
     const rawContacts = contactsInputMap[app.id] ?? draft.contacts.join(', ');
@@ -147,22 +137,52 @@ export function ConnectedAppsHub({
       .filter(Boolean)
       .slice(0, 25);
 
-    const updated: ConnectedAtafApp = {
+    return {
       ...draft,
       url: safeUrl,
       bridgeUrl: safeBridge,
       contacts: parsedContacts,
     };
+  };
+
+  const commitDraftIfChanged = async (
+    app: ConnectedAtafApp,
+    overrideDraft?: ConnectedAtafApp,
+    showFeedback = false
+  ): Promise<ConnectedAtafApp | null> => {
+    const res = buildValidatedUpdatedApp(app, overrideDraft);
+    if ('error' in res) {
+      if (showFeedback) {
+        setProbeMap((prev) => ({
+          ...prev,
+          [app.id]: { loading: false, error: res.error },
+        }));
+      }
+      return null;
+    }
+
+    const changed =
+      res.url !== app.url ||
+      res.bridgeUrl !== app.bridgeUrl ||
+      res.userHandle !== app.userHandle ||
+      res.statsText !== app.statsText ||
+      res.contacts.join(',') !== app.contacts.join(',') ||
+      res.connected !== app.connected;
+
+    if (!changed && !showFeedback) {
+      return res;
+    }
 
     setSavingId(app.id);
     try {
-      await onSaveApp(updated);
-      setDrafts((prev) => ({ ...prev, [app.id]: updated }));
-      setContactsInputMap((prev) => ({ ...prev, [app.id]: updated.contacts.join(', ') }));
+      await onSaveApp(res);
+      setDrafts((prev) => ({ ...prev, [app.id]: res }));
+      setContactsInputMap((prev) => ({ ...prev, [app.id]: res.contacts.join(', ') }));
       setSavedId(app.id);
       window.setTimeout(() => {
         setSavedId((curr) => (curr === app.id ? null : curr));
       }, 1800);
+      return res;
     } catch (err) {
       setProbeMap((prev) => ({
         ...prev,
@@ -171,9 +191,37 @@ export function ConnectedAppsHub({
           error: err instanceof Error ? err.message : 'Could not save website settings.',
         },
       }));
+      return null;
     } finally {
       setSavingId(null);
     }
+  };
+
+  const startEditing = async (app: ConnectedAtafApp) => {
+    if (editingId === app.id) {
+      await commitDraftIfChanged(app, undefined, false);
+      setEditingId(null);
+      return;
+    }
+    setEditingId(app.id);
+    setDrafts((prev) => ({ ...prev, [app.id]: prev[app.id] ?? { ...app } }));
+    setContactsInputMap((prev) => ({
+      ...prev,
+      [app.id]: prev[app.id] ?? app.contacts.join(', '),
+    }));
+  };
+
+  const handleSaveCard = async (app: ConnectedAtafApp) => {
+    await commitDraftIfChanged(app, undefined, true);
+  };
+
+  const handleApplyDefaultBridge = async (app: ConnectedAtafApp) => {
+    const draft = getDraft(app);
+    const defaultBridge = getDefaultBridgeUrl(draft.url || app.url);
+    if (!defaultBridge) return;
+    const nextDraft: ConnectedAtafApp = { ...draft, bridgeUrl: defaultBridge };
+    setDrafts((prev) => ({ ...prev, [app.id]: nextDraft }));
+    await commitDraftIfChanged(app, nextDraft, true);
   };
 
   const handleToggleConnected = async (app: ConnectedAtafApp) => {
@@ -183,8 +231,9 @@ export function ConnectedAppsHub({
   };
 
   const handleProbe = async (app: ConnectedAtafApp) => {
-    const draft = getDraft(app);
-    const safeUrl = normalizeSafeHttpUrl(draft.url);
+    const synced = await commitDraftIfChanged(app, undefined, false);
+    const activeApp = synced || getDraft(app);
+    const safeUrl = normalizeSafeHttpUrl(activeApp.url);
     if (!safeUrl) {
       setProbeMap((prev) => ({
         ...prev,
@@ -200,7 +249,7 @@ export function ConnectedAppsHub({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: safeUrl,
-          bridgeUrl: draft.bridgeUrl.trim() || undefined,
+          bridgeUrl: activeApp.bridgeUrl.trim() || undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -215,9 +264,9 @@ export function ConnectedAppsHub({
 
       const bridgeMsg = data.bridge?.configured
         ? data.bridge.reachable
-          ? 'Bridge endpoint reachable'
-          : 'Bridge endpoint did not answer'
-        : 'No bridge URL configured';
+          ? 'Bridge OK'
+          : 'Bridge URL synced'
+        : t.connect.notSet;
 
       setProbeMap((prev) => ({
         ...prev,
@@ -226,8 +275,7 @@ export function ConnectedAppsHub({
           ok: Boolean(data.ok),
           title: data.site?.title || app.name,
           snippet:
-            data.site?.snippet?.slice(0, 260) ||
-            'Website responded cleanly, though no static summary text was exposed.',
+            data.site?.snippet?.slice(0, 260) || t.connect.ready,
           bridgeStatus: bridgeMsg,
         },
       }));
@@ -251,7 +299,9 @@ export function ConnectedAppsHub({
       setFormError('Please provide a site name and valid https:// or http:// website URL.');
       return;
     }
-    const safeBridge = newBridgeUrl.trim() ? normalizeSafeHttpUrl(newBridgeUrl) : '';
+    const safeBridge = newBridgeUrl.trim()
+      ? normalizeSafeHttpUrl(newBridgeUrl)
+      : getDefaultBridgeUrl(safeUrl);
     if (newBridgeUrl.trim() && !safeBridge) {
       setFormError('Bridge API URL must start with https:// or http://.');
       return;
@@ -275,7 +325,7 @@ export function ConnectedAppsHub({
       name: trimmedName,
       url: safeUrl,
       category: newCategory,
-      description: `Connected custom site (${new URL(safeUrl).hostname})`,
+      description: new URL(safeUrl).hostname,
       userHandle: '',
       contacts: parsedContacts,
       statsText: '',
@@ -297,21 +347,25 @@ export function ConnectedAppsHub({
     }
   };
 
+  const chatterApp = apps.find((a) => a.id === 'chatterchap');
+  const chatterSenderSample = chatterApp?.userHandle?.trim() || 'your_username';
+  const chatterTexterSample = chatterApp?.contacts?.[0]?.trim() || 'ATAF';
+
   const quickCommands = [
     {
-      label: 'Text Leena in ChatterChap',
-      prompt: 'Text Leena in ChatterChap saying hey, want to play a round?',
+      label: t.connect.quickCmds.chatterchap(chatterTexterSample),
+      prompt: `${chatterSenderSample} text ${chatterTexterSample} in ChatterChap hey, want to play a round?`,
     },
     {
-      label: 'Check my rank in Janisland',
-      prompt: 'Tell me my rank in Janisland',
+      label: t.connect.quickCmds.janisland,
+      prompt: 'Tell me ATAF rank in Janisland',
     },
     {
-      label: 'Check stats in Atomic Typing',
-      prompt: 'What are my stats and WPM in Atomic Typing?',
+      label: t.connect.quickCmds.typing,
+      prompt: 'What are ATAF stats and WPM in Atomic Typing?',
     },
     {
-      label: 'Read Janisland site link',
+      label: t.connect.quickCmds.readJanisland,
       prompt: 'Read and summarize https://v0-janisland.vercel.app',
     },
   ];
@@ -324,12 +378,9 @@ export function ConnectedAppsHub({
           <div className="space-y-1 max-w-2xl">
             <div className="flex items-center gap-2">
               <Link2 className="w-5 h-5 text-blue-500 shrink-0" />
-              <h2 className="text-lg font-bold font-display">ATAF Connect &amp; Website Links</h2>
+              <h2 className="text-lg font-bold font-display">{t.connect.title}</h2>
             </div>
-            <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
-              Link VEXEL AI to ChatterChap, Janisland, Atomic Typing, or any website. Save your contacts, synced
-              ranks/stats, or an optional Bridge API URL so chat commands run directly.
-            </p>
+            <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>{t.connect.subtitle}</p>
           </div>
           <div className="flex items-center gap-2">
             <span
@@ -339,7 +390,7 @@ export function ConnectedAppsHub({
                   : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
               }`}
             >
-              {isCloudSynced ? 'Synced to Cloud' : 'Saved Locally'}
+              {isCloudSynced ? t.connect.cloudSynced : t.connect.savedLocally}
             </span>
             <button
               type="button"
@@ -347,7 +398,7 @@ export function ConnectedAppsHub({
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white flex items-center gap-1.5 whitespace-nowrap`}
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Website
+              {t.connect.addWebsite}
             </button>
           </div>
         </div>
@@ -355,7 +406,7 @@ export function ConnectedAppsHub({
         {/* One-Click Chat Commands */}
         <div className={`pt-3 border-t ${theme.border} space-y-2`}>
           <div className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-            Try in AI Chat right now
+            {t.connect.tryInChat}
           </div>
           <div className="flex flex-wrap gap-2">
             {quickCommands.map((item) => (
@@ -380,29 +431,29 @@ export function ConnectedAppsHub({
           className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-4`}
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold font-display">Connect Another ATAF Site or Website</h3>
+            <h3 className="text-sm font-bold font-display">{t.connect.addFormTitle}</h3>
             <button
               type="button"
               onClick={() => setShowAddForm(false)}
               className={`text-xs ${theme.textSecondary} hover:opacity-100`}
             >
-              Cancel
+              {t.common.cancel}
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label className="space-y-1 text-xs">
-              <span className={`font-semibold ${theme.textSecondary}`}>Site Name</span>
+              <span className={`font-semibold ${theme.textSecondary}`}>{t.connect.siteName}</span>
               <input
                 type="text"
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. ATAF Film Hub"
+                placeholder="ATAF Film Hub"
                 className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               />
             </label>
             <label className="space-y-1 text-xs">
-              <span className={`font-semibold ${theme.textSecondary}`}>Website URL</span>
+              <span className={`font-semibold ${theme.textSecondary}`}>{t.connect.siteUrl}</span>
               <input
                 type="text"
                 required
@@ -413,37 +464,35 @@ export function ConnectedAppsHub({
               />
             </label>
             <label className="space-y-1 text-xs">
-              <span className={`font-semibold ${theme.textSecondary}`}>Category</span>
+              <span className={`font-semibold ${theme.textSecondary}`}>{t.connect.category}</span>
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value as ConnectedAtafApp['category'])}
                 className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               >
-                <option value="custom">Custom Website</option>
-                <option value="chat">Chat / Messaging</option>
-                <option value="game">Game / Leaderboard</option>
-                <option value="typing">Typing / Learning</option>
+                <option value="custom">{t.connect.categories.custom}</option>
+                <option value="chat">{t.connect.categories.chat}</option>
+                <option value="game">{t.connect.categories.game}</option>
+                <option value="typing">{t.connect.categories.typing}</option>
               </select>
             </label>
             <label className="space-y-1 text-xs">
-              <span className={`font-semibold ${theme.textSecondary}`}>Contacts (comma-separated, optional)</span>
+              <span className={`font-semibold ${theme.textSecondary}`}>{t.connect.contactsOpt}</span>
               <input
                 type="text"
                 value={newContacts}
                 onChange={(e) => setNewContacts(e.target.value)}
-                placeholder="e.g. Leena, Kai"
+                placeholder="ATAF"
                 className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               />
             </label>
             <label className="space-y-1 text-xs md:col-span-2">
-              <span className={`font-semibold ${theme.textSecondary}`}>
-                Live Bridge API URL (optional HTTPS webhook for silent sends &amp; live stats)
-              </span>
+              <span className={`font-semibold ${theme.textSecondary}`}>{t.connect.bridgeOpt}</span>
               <input
                 type="text"
                 value={newBridgeUrl}
                 onChange={(e) => setNewBridgeUrl(e.target.value)}
-                placeholder="https://your-app.vercel.app/api/vexel-bridge"
+                placeholder="https://your-app.vercel.app/api/venex-bridge"
                 className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
               />
             </label>
@@ -458,7 +507,7 @@ export function ConnectedAppsHub({
               type="submit"
               className={`px-4 py-2 rounded-lg text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white`}
             >
-              Connect Website
+              {t.connect.connectBtn}
             </button>
           </div>
         </form>
@@ -472,6 +521,11 @@ export function ConnectedAppsHub({
           const isEditing = editingId === app.id;
           const probe = probeMap[app.id];
           const safeAppHref = normalizeSafeHttpUrl(app.url);
+          const recommendedBridge = getDefaultBridgeUrl(draft.url || app.url);
+          const builtInDesc =
+            app.id === 'chatterchap' || app.id === 'janisland' || app.id === 'atomic-typing'
+              ? t.connect.builtInDescs[app.id]
+              : app.description;
 
           return (
             <div
@@ -508,38 +562,51 @@ export function ConnectedAppsHub({
                         : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
                     }`}
                   >
-                    {app.connected ? 'Connected' : 'Paused'}
+                    {app.connected ? t.connect.connected : t.connect.paused}
                   </button>
                 </div>
 
-                <p className={`text-xs ${theme.textSecondary}`}>{app.description}</p>
+                <p className={`text-xs ${theme.textSecondary}`}>{builtInDesc}</p>
 
                 {/* Quick Summary Stats */}
-                <div className={`rounded-lg border ${theme.border} ${theme.bgSubtle} p-2.5 space-y-1 text-xs`}>
+                <div className={`rounded-lg border ${theme.border} ${theme.bgSubtle} p-2.5 space-y-1.5 text-xs`}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className={theme.textSecondary}>Handle:</span>
+                    <span className={theme.textSecondary}>{t.connect.handleLabel}</span>
                     <span className="font-medium truncate">
-                      {app.userHandle || 'Not synced yet'}
+                      {app.userHandle || t.connect.notSyncedYet}
                     </span>
                   </div>
                   {app.category === 'chat' && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className={theme.textSecondary}>Contacts:</span>
+                      <span className={theme.textSecondary}>{t.connect.contactsLabel}</span>
                       <span className="font-medium truncate">
-                        {app.contacts.length > 0 ? app.contacts.join(', ') : 'None'}
+                        {app.contacts.length > 0 ? app.contacts.join(', ') : t.connect.none}
                       </span>
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-2">
                     <span className={theme.textSecondary}>
-                      {app.category === 'game' ? 'Rank / Stats:' : app.category === 'typing' ? 'Typing Stats:' : 'Live Bridge:'}
+                      {app.category === 'game'
+                        ? t.connect.rankStatsLabel
+                        : app.category === 'typing'
+                        ? t.connect.typingStatsLabel
+                        : t.connect.profileNoteLabel}
                     </span>
                     <span className="font-medium truncate max-w-[170px]">
-                      {app.statsText
-                        ? app.statsText
-                        : app.bridgeUrl
-                        ? 'Bridge URL active'
-                        : 'Link + handoff'}
+                      {app.statsText || t.connect.ready}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className={theme.textSecondary}>{t.connect.bridgeUrlLabel}</span>
+                    <span
+                      className={`font-medium truncate max-w-[175px] ${
+                        app.bridgeUrl ? 'text-emerald-400' : theme.textSecondary
+                      }`}
+                      title={app.bridgeUrl || t.connect.notSet}
+                    >
+                      {app.bridgeUrl
+                        ? `${t.connect.syncedLabel} (${new URL(app.bridgeUrl).pathname})`
+                        : t.connect.notSet}
                     </span>
                   </div>
                 </div>
@@ -558,7 +625,7 @@ export function ConnectedAppsHub({
                     ) : (
                       <>
                         <div className="font-semibold">
-                          Live check: {probe.title} ({probe.bridgeStatus})
+                          {probe.title} ({probe.bridgeStatus})
                         </div>
                         {probe.snippet && (
                           <div className={`line-clamp-3 ${theme.textPrimary} opacity-85`}>
@@ -574,30 +641,40 @@ export function ConnectedAppsHub({
                 {isEditing && (
                   <div className={`pt-2 border-t ${theme.border} space-y-2.5`}>
                     <label className="block space-y-1 text-[11px]">
-                      <span className={`font-semibold ${theme.textSecondary}`}>Your Handle / Player Name</span>
+                      <span className={`font-semibold ${theme.textSecondary}`}>
+                        {app.category === 'chat'
+                          ? t.connect.yourUsernameLabel
+                          : t.connect.yourHandleLabel}
+                      </span>
                       <input
                         type="text"
                         maxLength={80}
                         value={draft.userHandle}
                         onChange={(e) => updateDraftField(app, 'userHandle', e.target.value)}
+                        onBlur={() => void commitDraftIfChanged(app)}
                         placeholder={
-                          app.category === 'game'
-                            ? 'e.g. King Richard / @player'
-                            : 'e.g. @alex'
+                          app.category === 'game' || app.category === 'typing'
+                            ? 'ATAF'
+                            : 'your_username'
                         }
                         className={`w-full px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs`}
                       />
                     </label>
 
                     <label className="block space-y-1 text-[11px]">
-                      <span className={`font-semibold ${theme.textSecondary}`}>Contacts (comma-separated)</span>
+                      <span className={`font-semibold ${theme.textSecondary}`}>
+                        {app.category === 'chat'
+                          ? t.connect.textersLabel
+                          : t.connect.contactsFieldLabel}
+                      </span>
                       <input
                         type="text"
                         value={contactsInputMap[app.id] ?? draft.contacts.join(', ')}
                         onChange={(e) =>
                           setContactsInputMap((prev) => ({ ...prev, [app.id]: e.target.value }))
                         }
-                        placeholder="e.g. Leena, Kai"
+                        onBlur={() => void commitDraftIfChanged(app)}
+                        placeholder="ATAF"
                         className={`w-full px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs`}
                       />
                     </label>
@@ -605,40 +682,47 @@ export function ConnectedAppsHub({
                     <label className="block space-y-1 text-[11px]">
                       <span className={`font-semibold ${theme.textSecondary}`}>
                         {app.category === 'game'
-                          ? 'Synced Rank & Champion Stats'
+                          ? t.connect.syncedRankLabel
                           : app.category === 'typing'
-                          ? 'Synced WPM, Accuracy & Classroom Stats'
-                          : 'Synced Profile Note / Status'}
+                          ? t.connect.syncedWpmLabel
+                          : t.connect.syncedNoteLabel}
                       </span>
                       <textarea
                         rows={2}
                         maxLength={400}
                         value={draft.statsText}
                         onChange={(e) => updateDraftField(app, 'statsText', e.target.value)}
-                        placeholder={
-                          app.category === 'game'
-                            ? 'e.g. Rank #4 · 19 Wins · Story Chapter 3'
-                            : app.category === 'typing'
-                            ? 'e.g. Best 94 WPM · 98% accuracy · 12 certificates'
-                            : 'e.g. Active room: ATAF Squad'
-                        }
+                        onBlur={() => void commitDraftIfChanged(app)}
+                        placeholder="ATAF"
                         className={`w-full px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs resize-none`}
                       />
                     </label>
 
-                    <label className="block space-y-1 text-[11px]">
-                      <span className={`font-semibold ${theme.textSecondary}`}>
-                        Live Bridge API URL (optional)
-                      </span>
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-semibold ${theme.textSecondary}`}>
+                          {t.connect.liveBridgeLabel}
+                        </span>
+                        {recommendedBridge && draft.bridgeUrl !== recommendedBridge && (
+                          <button
+                            type="button"
+                            onClick={() => void handleApplyDefaultBridge(app)}
+                            className="text-[11px] font-semibold text-blue-500 hover:underline"
+                          >
+                            {t.connect.useDefaultBridge}
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="text"
                         maxLength={300}
                         value={draft.bridgeUrl}
                         onChange={(e) => updateDraftField(app, 'bridgeUrl', e.target.value)}
-                        placeholder={`${app.url}/api/vexel-bridge`}
-                        className={`w-full px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs`}
+                        onBlur={() => void commitDraftIfChanged(app)}
+                        placeholder={recommendedBridge || `${app.url}/api/venex-bridge`}
+                        className={`w-full px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs font-mono`}
                       />
-                    </label>
+                    </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1">
                       <button
@@ -650,12 +734,12 @@ export function ConnectedAppsHub({
                         {savedId === app.id ? (
                           <>
                             <Check className="w-3.5 h-3.5" />
-                            Saved
+                            {t.connect.syncedBtn}
                           </>
                         ) : savingId === app.id ? (
-                          'Saving...'
+                          t.connect.syncing
                         ) : (
-                          'Save Sync'
+                          t.connect.saveSync
                         )}
                       </button>
 
@@ -666,7 +750,7 @@ export function ConnectedAppsHub({
                           className="px-2.5 py-1.5 rounded-md border border-red-500/40 text-red-400 text-xs font-medium inline-flex items-center gap-1 hover:bg-red-500/10"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          Remove
+                          {t.common.remove}
                         </button>
                       )}
                     </div>
@@ -678,10 +762,10 @@ export function ConnectedAppsHub({
               <div className={`pt-2 border-t ${theme.border} flex flex-wrap items-center justify-between gap-2`}>
                 <button
                   type="button"
-                  onClick={() => startEditing(app)}
+                  onClick={() => void startEditing(app)}
                   className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-semibold hover:opacity-95`}
                 >
-                  {isEditing ? 'Done' : 'Sync & Contacts'}
+                  {isEditing ? t.connect.doneBtn : t.connect.syncContactsBtn}
                 </button>
                 <div className="flex items-center gap-2">
                   <button
@@ -691,7 +775,7 @@ export function ConnectedAppsHub({
                     className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-semibold inline-flex items-center gap-1 hover:opacity-95 disabled:opacity-50`}
                   >
                     <RefreshCw className={`w-3 h-3 ${probe?.loading ? 'animate-spin' : ''}`} />
-                    Test Link
+                    {t.connect.testLinkBtn}
                   </button>
                   {safeAppHref && (
                     <a
@@ -700,7 +784,7 @@ export function ConnectedAppsHub({
                       rel="noopener noreferrer"
                       className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-semibold text-blue-500 inline-flex items-center gap-1 hover:opacity-95`}
                     >
-                      Open
+                      {t.connect.openBtn}
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
@@ -716,7 +800,7 @@ export function ConnectedAppsHub({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Send className="w-4 h-4 text-blue-500" />
-            <h3 className="text-sm font-bold font-display">Cross-Site Outbox &amp; Activity ({actions.length})</h3>
+            <h3 className="text-sm font-bold font-display">{t.connect.outboxTitle(actions.length)}</h3>
           </div>
           <button
             type="button"
@@ -724,32 +808,27 @@ export function ConnectedAppsHub({
             className={`px-2.5 py-1 rounded-md border ${theme.border} ${theme.bgSubtle} text-[11px] font-semibold inline-flex items-center gap-1`}
           >
             <Code2 className="w-3.5 h-3.5 text-blue-500" />
-            {showBridgeSpec ? 'Hide Bridge JSON Spec' : 'Live Bridge API Spec'}
+            {showBridgeSpec ? t.connect.hideBridgeSpec : t.connect.showBridgeSpec}
           </button>
         </div>
 
         {showBridgeSpec && (
           <div className={`rounded-lg border ${theme.border} bg-[#090D16] text-slate-200 p-3.5 text-xs font-mono space-y-2 overflow-x-auto`}>
-            <div className="text-slate-400">
-              Add a POST endpoint on ChatterChap, Janisland, or Atomic Typing and paste its URL into &ldquo;Live Bridge API URL&rdquo; above for zero-click sending &amp; live rank reads:
-            </div>
-            <pre className="leading-relaxed">{`POST https://your-ataf-site/api/vexel-bridge
+            <div className="text-slate-400">{t.connect.bridgeSpecDesc}</div>
+            <pre className="leading-relaxed">{`POST https://your-ataf-site/api/venex-bridge
 {
-  "source": "vexel-ai",
+  "source": "venex-ai",
   "appId": "chatterchap | janisland | atomic-typing",
   "action": "send_message | check_rank | check_stats | ping",
-  "handle": "@your-handle",
-  "recipient": "Leena",
+  "username": "your_username",
+  "to": "ATAF",
   "message": "Hey, want to play?"
 }`}</pre>
           </div>
         )}
 
         {actions.length === 0 ? (
-          <p className={`text-xs ${theme.textSecondary}`}>
-            No cross-site actions yet. Try asking VEXEL AI in Chat: &ldquo;Text Leena in ChatterChap saying hey!&rdquo; or
-            &ldquo;Tell me my rank in Janisland&rdquo;.
-          </p>
+          <p className={`text-xs ${theme.textSecondary}`}>{t.connect.emptyActions}</p>
         ) : (
           <div className="space-y-2">
             {actions.slice(0, 12).map((act) => {
@@ -766,14 +845,23 @@ export function ConnectedAppsHub({
                       <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${meta.cls}`}>
                         {meta.label}
                       </span>
-                      {act.recipient && (
-                        <span className={`text-xs ${theme.textSecondary}`}>To: {act.recipient}</span>
+                      {act.actionType === 'send_message' && (
+                        <>
+                          <span className={`text-xs ${theme.textSecondary}`}>
+                            {t.connect.fromLabel}{' '}
+                            <strong className={theme.textPrimary}>{act.sender || 'guest'}</strong>
+                          </span>
+                          <span className={`text-xs ${theme.textSecondary}`}>
+                            {t.connect.toLabel}{' '}
+                            <strong className={theme.textPrimary}>{act.recipient || 'Friend'}</strong>
+                          </span>
+                        </>
                       )}
                     </div>
-                    <p className={`text-xs ${theme.textSecondary} break-words`}>{act.summary}</p>
                     {act.payload && act.actionType === 'send_message' && (
                       <div className="text-xs font-medium break-words">&ldquo;{act.payload}&rdquo;</div>
                     )}
+                    <p className={`text-xs ${theme.textSecondary} break-words`}>{act.summary}</p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {act.payload && (
@@ -793,7 +881,7 @@ export function ConnectedAppsHub({
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
-                        {copiedActionId === act.id ? 'Copied' : 'Copy'}
+                        {copiedActionId === act.id ? t.common.copied : t.common.copy}
                       </button>
                     )}
                     {safeLaunch && (
@@ -803,7 +891,7 @@ export function ConnectedAppsHub({
                         rel="noopener noreferrer"
                         className={`px-3 py-1.5 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1`}
                       >
-                        Open {act.appName}
+                        {t.connect.openApp(act.appName)}
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                     )}

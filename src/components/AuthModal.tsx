@@ -13,7 +13,8 @@ import {
   getDefaultThemeForMode,
   getThemeById,
 } from '../themes';
-import { AccountMode, ThemeDefinition, UserProfile } from '../types';
+import { AccountMode, AppLanguage, ThemeDefinition, UserProfile } from '../types';
+import { getTranslations } from '../i18n';
 import { MascotAvatar } from './Branding';
 
 interface AuthModalProps {
@@ -22,6 +23,7 @@ interface AuthModalProps {
   firebaseUser: User | null;
   profile: UserProfile;
   theme: ThemeDefinition;
+  language?: AppLanguage;
   onProfileChange: (next: UserProfile) => void;
   onAgeCheckPrompt: (isChild: boolean, birthDate: string) => void;
 }
@@ -32,6 +34,7 @@ export function AuthModal({
   firebaseUser,
   profile,
   theme,
+  language = 'en',
   onProfileChange,
   onAgeCheckPrompt,
 }: AuthModalProps) {
@@ -49,6 +52,8 @@ export function AuthModal({
   const [showEmailEnableGuide, setShowEmailEnableGuide] = useState(false);
 
   if (!isOpen) return null;
+
+  const t = getTranslations(language);
 
   const handleAgeToggle = (choice: 'child' | 'adult') => {
     setAgeChoice(choice);
@@ -102,15 +107,15 @@ export function AuthModal({
     setShowEmailEnableGuide(false);
     try {
       const user = await signInWithGooglePopup();
-      const displayName = user.displayName || user.email?.split('@')[0] || 'VEXEL User';
-      const email = user.email || 'google@vexel.ai';
+      const displayName = user.displayName || user.email?.split('@')[0] || 'VENEX User';
+      const email = user.email || 'google@venex.ai';
       applyAccountToSlot(effectiveSlot, displayName, email, birthDateInput);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      const msg = err instanceof Error ? err.message : t.auth.errGoogleFailed;
       if (msg.includes('unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setErrorMsg(
-          `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains (project gen-lang-client-0051010443).`
+          `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`
         );
       } else {
         setErrorMsg(msg);
@@ -123,7 +128,7 @@ export function AuthModal({
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!emailInput.trim() || !passwordInput.trim()) {
-      setErrorMsg('Please enter an email and password.');
+      setErrorMsg(t.auth.errMissingCreds);
       return;
     }
     setBusy(true);
@@ -139,15 +144,13 @@ export function AuthModal({
         user = await loginWithEmail(emailInput.trim(), passwordInput);
       }
       const resolvedName =
-        nameInput.trim() || user.displayName || user.email?.split('@')[0] || 'VEXEL User';
+        nameInput.trim() || user.displayName || user.email?.split('@')[0] || 'VENEX User';
       applyAccountToSlot(effectiveSlot, resolvedName, user.email || emailInput.trim(), birthDateInput);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Authentication failed.';
+      const msg = err instanceof Error ? err.message : t.auth.errAuthFailed;
       if (msg.includes('operation-not-allowed')) {
         setShowEmailEnableGuide(true);
-        setErrorMsg(
-          'Email/Password sign-in is not yet enabled in your Firebase project. See steps below or use Google Sign-In.'
-        );
+        setErrorMsg(t.auth.errEmailDisabled);
       } else {
         setErrorMsg(msg);
       }
@@ -158,7 +161,7 @@ export function AuthModal({
 
   const handleAddLocalSecondAccount = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = nameInput.trim() || 'Player Two';
+    const cleanName = nameInput.trim() || t.auth.playerTwoDefault;
     const cleanEmail = emailInput.trim() || `${cleanName.toLowerCase().replace(/\s+/g, '.')}@family.local`;
     applyAccountToSlot(2, cleanName, cleanEmail, birthDateInput);
   };
@@ -171,22 +174,20 @@ export function AuthModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Accounts and Sign In"
+      aria-label={t.auth.title}
     >
       <div
         className={`w-full max-w-2xl rounded-xl border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto`}
       >
         <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border}`}>
           <div>
-            <h2 className="text-lg font-bold font-display">Accounts & Age Check</h2>
-            <p className={`text-xs ${theme.textSecondary}`}>
-              Sign in with Google, create an account, or add up to 2 switchable accounts.
-            </p>
+            <h2 className="text-lg font-bold font-display">{t.auth.title}</h2>
+            <p className={`text-xs ${theme.textSecondary}`}>{t.auth.subtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close account modal"
+            aria-label={t.auth.closeAria}
             className={`p-2 rounded-lg border ${theme.border} ${theme.textSecondary} hover:opacity-80 transition-opacity`}
           >
             <X className="w-4 h-4" />
@@ -195,18 +196,16 @@ export function AuthModal({
 
         <div className="p-6 space-y-6">
           {!firebaseUser ? (
-            <div className={`p-4 rounded-lg border border-blue-500/30 bg-blue-500/10 space-y-1.5`}>
-              <p className="text-sm font-semibold">Guest Session Active</p>
-              <p className={`text-xs ${theme.textSecondary}`}>
-                Guests can chat freely with saved local history. Sign in or create a free VEXEL AI account below to unlock Games, Code Studio, Roasts, Work Mode, Family Safety, and cloud-synced chats.
-              </p>
+            <div className="p-4 rounded-lg border border-blue-500/30 bg-blue-500/10 space-y-1.5">
+              <p className="text-sm font-semibold">{t.auth.guestActiveTitle}</p>
+              <p className={`text-xs ${theme.textSecondary}`}>{t.auth.guestActiveDesc}</p>
             </div>
           ) : (
             /* Two-Account Slot Switcher */
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className={`text-xs font-semibold ${theme.textSecondary}`}>
-                  Your 2 Account Slots
+                  {t.auth.slotsTitle}
                 </span>
                 <button
                   type="button"
@@ -216,7 +215,7 @@ export function AuthModal({
                   }}
                   className="text-xs font-medium text-red-500 hover:underline whitespace-nowrap shrink-0"
                 >
-                  Sign Out
+                  {t.auth.signOut}
                 </button>
               </div>
 
@@ -231,10 +230,11 @@ export function AuthModal({
                     <MascotAvatar theme={slot1Theme} sizeClass="w-10 h-10" />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold truncate">
-                        {profile.displayName || 'Account 1'}
+                        {profile.displayName || t.auth.account1}
                       </p>
                       <p className={`text-xs truncate ${theme.textSecondary}`}>
-                        Slot 1 · {profile.accountMode} · Age {calculateAge(profile.birthDate)}
+                        {t.auth.slotLabel} 1 · {t.modes[profile.accountMode]} · {t.nav.age}{' '}
+                        {calculateAge(profile.birthDate)}
                       </p>
                     </div>
                   </div>
@@ -248,7 +248,7 @@ export function AuthModal({
                         }}
                         className={`px-2.5 py-1.5 text-xs font-medium rounded-md ${theme.accentBg} text-white whitespace-nowrap`}
                       >
-                        Use
+                        {t.auth.useBtn}
                       </button>
                     )}
                     <button
@@ -258,7 +258,7 @@ export function AuthModal({
                         targetSlot === 1 ? 'bg-blue-600 text-white border-blue-600' : theme.textSecondary
                       }`}
                     >
-                      {targetSlot === 1 ? 'Editing' : 'Replace'}
+                      {targetSlot === 1 ? t.auth.editingBtn : t.auth.replaceBtn}
                     </button>
                   </div>
                 </div>
@@ -273,14 +273,14 @@ export function AuthModal({
                     <MascotAvatar theme={slot2Theme} sizeClass="w-10 h-10" />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold truncate">
-                        {profile.linkedAccountName || 'Empty Account 2'}
+                        {profile.linkedAccountName || t.auth.emptyAccount2}
                       </p>
                       <p className={`text-xs truncate ${theme.textSecondary}`}>
                         {profile.linkedAccountName
-                          ? `Slot 2 · ${profile.linkedAccountMode} · Age ${calculateAge(
+                          ? `${t.auth.slotLabel} 2 · ${t.modes[profile.linkedAccountMode]} · ${t.nav.age} ${calculateAge(
                               profile.linkedAccountBirthDate || '2015-01-01'
                             )}`
-                          : 'Add an adult, child, or work account'}
+                          : t.auth.addSlot2Hint}
                       </p>
                     </div>
                   </div>
@@ -295,7 +295,7 @@ export function AuthModal({
                         className={`px-2.5 py-1.5 text-xs font-medium rounded-md ${theme.accentBg} text-white whitespace-nowrap`}
                       >
                         <ArrowRightLeft className="w-3.5 h-3.5 inline mr-1" />
-                        Switch
+                        {t.auth.switchBtn}
                       </button>
                     )}
                     <button
@@ -305,7 +305,7 @@ export function AuthModal({
                         targetSlot === 2 ? 'bg-blue-600 text-white border-blue-600' : theme.textSecondary
                       }`}
                     >
-                      {targetSlot === 2 ? 'Adding' : 'Set'}
+                      {targetSlot === 2 ? t.auth.addingBtn : t.auth.setBtn}
                     </button>
                   </div>
                 </div>
@@ -318,7 +318,8 @@ export function AuthModal({
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-blue-500 shrink-0" />
               <span className="text-sm font-semibold">
-                Age Check{firebaseUser ? ` for Account Slot ${effectiveSlot}` : ''}
+                {t.auth.ageCheck}
+                {firebaseUser ? ` ${t.auth.forSlot(effectiveSlot)}` : ''}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
@@ -332,7 +333,7 @@ export function AuthModal({
                       : `${theme.bgSurface} ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  Child (Under 18)
+                  {t.auth.childUnder18}
                 </button>
                 <button
                   type="button"
@@ -343,11 +344,13 @@ export function AuthModal({
                       : `${theme.bgSurface} ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
-                  Adult (18+)
+                  {t.auth.adult18Plus}
                 </button>
               </div>
               <div>
-                <label className={`block text-xs mb-1 ${theme.textSecondary}`}>Birth Date</label>
+                <label className={`block text-xs mb-1 ${theme.textSecondary}`}>
+                  {t.auth.birthDate}
+                </label>
                 <input
                   type="date"
                   value={birthDateInput}
@@ -368,14 +371,13 @@ export function AuthModal({
                   onChange={(e) => setWorkPreferred(e.target.checked)}
                   className="rounded"
                 />
-                <span>Start this account in Executive Work Mode</span>
+                <span>{t.auth.startInWorkMode}</span>
               </label>
             )}
             <p className={`text-xs ${theme.textSecondary}`}>
-              Detected age: <strong className="font-mono">{calculateAge(birthDateInput)}</strong>.{' '}
-              {calculateAge(birthDateInput) < 18
-                ? 'Child Mode will activate with kid-safe themes (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup) and automatically upgrade to Adult Mode at age 18.'
-                : 'Adult & Work Mode unlocked with mature themes and Family Safety controls.'}
+              {t.auth.detectedAge}{' '}
+              <strong className="font-mono">{calculateAge(birthDateInput)}</strong>.{' '}
+              {calculateAge(birthDateInput) < 18 ? t.auth.childAgeDesc : t.auth.adultAgeDesc}
             </p>
           </div>
 
@@ -389,7 +391,7 @@ export function AuthModal({
                   authTab === 'google' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
                 }`}
               >
-                Sign in with Google
+                {t.auth.tabGoogle}
               </button>
               <button
                 type="button"
@@ -398,7 +400,7 @@ export function AuthModal({
                   authTab === 'create' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
                 }`}
               >
-                Create Account
+                {t.auth.tabCreate}
               </button>
               <button
                 type="button"
@@ -407,7 +409,7 @@ export function AuthModal({
                   authTab === 'signin' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
                 }`}
               >
-                Email Sign In
+                {t.auth.tabSignIn}
               </button>
             </div>
 
@@ -418,9 +420,9 @@ export function AuthModal({
                   <p>{errorMsg}</p>
                   {showEmailEnableGuide && (
                     <ol className="list-decimal list-inside space-y-0.5 text-[11px] opacity-90">
-                      <li>Open Firebase Console and select your project.</li>
-                      <li>Go to Build &rarr; Authentication &rarr; Sign-in method.</li>
-                      <li>Click Add new provider &rarr; Email/Password and enable it.</li>
+                      <li>{t.auth.enableGuide1}</li>
+                      <li>{t.auth.enableGuide2}</li>
+                      <li>{t.auth.enableGuide3}</li>
                     </ol>
                   )}
                 </div>
@@ -437,20 +439,20 @@ export function AuthModal({
                 >
                   <Check className="w-4 h-4" />
                   {busy
-                    ? 'Connecting Google...'
+                    ? t.auth.connectingGoogle
                     : firebaseUser
-                    ? `Continue with Google into Slot ${effectiveSlot}`
-                    : 'Continue with Google'}
+                    ? t.auth.continueGoogleSlot(effectiveSlot)
+                    : t.auth.continueGoogle}
                 </button>
                 {firebaseUser && effectiveSlot === 2 && (
                   <form onSubmit={handleAddLocalSecondAccount} className={`pt-3 border-t ${theme.border} space-y-2`}>
                     <p className={`text-xs font-medium ${theme.textSecondary}`}>
-                      Or quickly add a linked Adult, Child, or Work Profile to Slot 2 without switching Google sessions:
+                      {t.auth.slot2QuickHint}
                     </p>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         type="text"
-                        placeholder="Account 2 Name (e.g., Leo or Work)"
+                        placeholder={t.auth.slot2Placeholder}
                         value={nameInput}
                         onChange={(e) => setNameInput(e.target.value)}
                         className={`flex-1 px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface}`}
@@ -460,7 +462,7 @@ export function AuthModal({
                         className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white whitespace-nowrap shrink-0`}
                       >
                         <UserPlus className="w-3.5 h-3.5 inline mr-1" />
-                        Add Slot 2 Profile
+                        {t.auth.addSlot2Btn}
                       </button>
                     </div>
                   </form>
@@ -471,12 +473,12 @@ export function AuthModal({
                 {authTab === 'create' && (
                   <div>
                     <label className={`block text-xs font-medium mb-1 ${theme.textSecondary}`}>
-                      Display Name
+                      {t.auth.displayName}
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="Your name"
+                      placeholder={t.auth.yourNamePlaceholder}
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       className={`w-full px-3 py-2 text-sm rounded-lg border ${theme.border} ${theme.bgSurface}`}
@@ -486,7 +488,7 @@ export function AuthModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className={`block text-xs font-medium mb-1 ${theme.textSecondary}`}>
-                      Email
+                      {t.auth.email}
                     </label>
                     <input
                       type="email"
@@ -499,13 +501,13 @@ export function AuthModal({
                   </div>
                   <div>
                     <label className={`block text-xs font-medium mb-1 ${theme.textSecondary}`}>
-                      Password
+                      {t.auth.password}
                     </label>
                     <input
                       type="password"
                       required
                       minLength={6}
-                      placeholder="At least 6 characters"
+                      placeholder={t.auth.passwordPlaceholder}
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
                       className={`w-full px-3 py-2 text-sm rounded-lg border ${theme.border} ${theme.bgSurface}`}
@@ -518,14 +520,14 @@ export function AuthModal({
                   className={`w-full py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold transition-colors`}
                 >
                   {busy
-                    ? 'Processing...'
+                    ? t.auth.processing
                     : authTab === 'create'
                     ? firebaseUser
-                      ? `Create Account in Slot ${effectiveSlot}`
-                      : 'Create Account'
+                      ? t.auth.createInSlot(effectiveSlot)
+                      : t.auth.createAccount
                     : firebaseUser
-                    ? `Sign In to Slot ${effectiveSlot}`
-                    : 'Sign In'}
+                    ? t.auth.signInToSlot(effectiveSlot)
+                    : t.auth.signInBtn}
                 </button>
               </form>
             )}

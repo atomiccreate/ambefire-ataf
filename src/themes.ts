@@ -148,7 +148,7 @@ export const THEMES: ThemeDefinition[] = [
     id: 'obsidian-volt',
     name: 'Obsidian Volt',
     category: 'adult',
-    tagline: 'Signature VEXEL dark slate with red & blue precision',
+    tagline: 'Signature VENEX dark slate with red & blue precision',
     isDark: true,
     svgKind: 'obsidian',
     bgPage: 'bg-[#090E1A]',
