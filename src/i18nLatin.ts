@@ -80,6 +80,10 @@ export const LA_TRANSLATIONS: UiTranslations = {
       `${name} XVIII annos implevit! Thema ad Obsidian Volt (Modus Adultus) sponte mutatum est.`,
     turn18Self:
       'Probatio aetatis perfecta (XVIII+)! Thema e Modo Puerili ad Modum Adultum sponte provectum est.',
+    idleSignedOutTitle: 'Existi post unam horam otii:',
+    idleSignedOutDesc:
+      'Pro securitate tua, sessio post unam horam sine usu clausa est. Quaeso iterum ingredere.',
+    signBackIn: 'Iterum Ingredere',
   },
   moods: {
     happy: 'Laetus',

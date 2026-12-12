@@ -161,6 +161,9 @@ export interface UiTranslations {
     turn18Auto: string;
     turn18Member: (name: string) => string;
     turn18Self: string;
+    idleSignedOutTitle: string;
+    idleSignedOutDesc: string;
+    signBackIn: string;
   };
   moods: Record<AiMood, string>;
   chat: {
@@ -846,6 +849,10 @@ export const EN_TRANSLATIONS: UiTranslations = {
       `${name} turned 18! Theme automatically upgraded to Obsidian Volt (Adult Mode).`,
     turn18Self:
       'Age check completed (18+)! Theme automatically upgraded from Child Mode to Adult Mode.',
+    idleSignedOutTitle: 'Signed out after 1 hour of inactivity:',
+    idleSignedOutDesc:
+      'For your security, your session ended after 1 hour idle. Please sign back in to continue.',
+    signBackIn: 'Sign Back In',
   },
   moods: {
     happy: 'Happy',

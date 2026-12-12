@@ -1,6 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  initializeAuth,
+  browserSessionPersistence,
+  browserPopupRedirectResolver,
+  setPersistence,
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
@@ -43,7 +47,39 @@ import {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+
+// Clear any legacy localStorage Firebase Auth tokens so deleted/closed tabs never auto-restore old sessions
+if (typeof window !== 'undefined') {
+  try {
+    const keysToClear: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('firebase:authUser:')) {
+        keysToClear.push(k);
+      }
+    }
+    for (const k of keysToClear) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function createTabScopedAuth() {
+  try {
+    return initializeAuth(app, {
+      persistence: browserSessionPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    const existing = getAuth(app);
+    void setPersistence(existing, browserSessionPersistence);
+    return existing;
+  }
+}
+
+export const auth = createTabScopedAuth();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -114,6 +150,7 @@ export async function testConnection(): Promise<boolean> {
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
+  await setPersistence(auth, browserSessionPersistence);
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
@@ -123,6 +160,7 @@ export async function registerWithEmail(
   password: string,
   displayName: string
 ): Promise<User> {
+  await setPersistence(auth, browserSessionPersistence);
   const cred = await createUserWithEmailAndPassword(auth, email, password);
   await updateProfile(cred.user, { displayName: displayName.slice(0, 80) });
   try {
@@ -134,11 +172,17 @@ export async function registerWithEmail(
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<User> {
+  await setPersistence(auth, browserSessionPersistence);
   const cred = await signInWithEmailAndPassword(auth, email, password);
   return cred.user;
 }
 
 export async function signOutAccount(): Promise<void> {
+  try {
+    window.sessionStorage.removeItem('venex_last_activity_ms_v1');
+  } catch {
+    // ignore storage errors
+  }
   await signOut(auth);
 }
 

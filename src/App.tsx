@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   Bell,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  signOutAccount,
   testConnection,
   loadUserProfile,
   createUserProfile,
@@ -82,6 +83,8 @@ const LOCAL_PROFILE_KEY = 'vexel_ai_profile_v1';
 const LOCAL_ROASTS_KEY = 'vexel_ai_roasts_v1';
 const LOCAL_GAMES_KEY = 'vexel_ai_games_v1';
 const LOCAL_LANG_KEY = 'vexel_ai_language_v1';
+const LAST_ACTIVITY_STORAGE_KEY = 'venex_last_activity_ms_v1';
+const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 
 const GUEST_LOCKED_SECTIONS: ReadonlyArray<AppSection> = [
   'code',
@@ -158,10 +161,14 @@ export default function App() {
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [childPromptBanner, setChildPromptBanner] = useState(false);
+  const [idleSignedOutNotice, setIdleSignedOutNotice] = useState(false);
   const [graduationNotice, setGraduationNotice] = useState<{
     type: 'auto' | 'member' | 'self';
     name?: string;
   } | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const prevSignedInUidRef = useRef<string | null>(null);
+  const idleSigningOutRef = useRef(false);
 
   const [savedRoasts, setSavedRoasts] = useState<SavedRoast[]>(() => {
     try {
@@ -426,6 +433,125 @@ export default function App() {
     });
     return unsub;
   }, []);
+
+  // Auto sign-out after 1 hour of inactivity while signed in
+  useEffect(() => {
+    const uid = firebaseUser?.uid ?? null;
+    if (!uid) {
+      prevSignedInUidRef.current = null;
+      idleSigningOutRef.current = false;
+      return;
+    }
+
+    setIdleSignedOutNotice(false);
+    idleSigningOutRef.current = false;
+
+    const now = Date.now();
+    const isFreshSignIn = prevSignedInUidRef.current !== uid;
+    prevSignedInUidRef.current = uid;
+
+    let initialActivityMs = now;
+    if (!isFreshSignIn) {
+      try {
+        const stored = Number(window.sessionStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) || '0');
+        if (Number.isFinite(stored) && stored > 0) {
+          initialActivityMs = stored;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    } else {
+      try {
+        window.sessionStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(now));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    lastActivityRef.current = initialActivityMs;
+    let idleTimer: number | null = null;
+
+    const triggerIdleSignOut = () => {
+      if (idleSigningOutRef.current) return;
+      idleSigningOutRef.current = true;
+      setIdleSignedOutNotice(true);
+      void signOutAccount();
+    };
+
+    const checkIdleExpiry = (): boolean => {
+      const elapsed = Date.now() - lastActivityRef.current;
+      if (elapsed >= IDLE_TIMEOUT_MS) {
+        triggerIdleSignOut();
+        return true;
+      }
+      return false;
+    };
+
+    const scheduleIdleTimer = () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+      }
+      const remaining = Math.max(0, IDLE_TIMEOUT_MS - (Date.now() - lastActivityRef.current));
+      idleTimer = window.setTimeout(() => {
+        checkIdleExpiry();
+      }, remaining + 250);
+    };
+
+    if (checkIdleExpiry()) {
+      return;
+    }
+    scheduleIdleTimer();
+
+    let lastRecordedMs = lastActivityRef.current;
+    const handleUserActivity = () => {
+      if (checkIdleExpiry()) return;
+      const tNow = Date.now();
+      if (tNow - lastRecordedMs < 5000) return;
+      lastRecordedMs = tNow;
+      lastActivityRef.current = tNow;
+      try {
+        window.sessionStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(tNow));
+      } catch {
+        // ignore storage errors
+      }
+      scheduleIdleTimer();
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleExpiry();
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+      'wheel',
+      'pointerdown',
+      'click',
+    ];
+    for (const evt of activityEvents) {
+      window.addEventListener(evt, handleUserActivity, { passive: true });
+    }
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const intervalId = window.setInterval(checkIdleExpiry, 30_000);
+
+    return () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+      }
+      window.clearInterval(intervalId);
+      for (const evt of activityEvents) {
+        window.removeEventListener(evt, handleUserActivity);
+      }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [firebaseUser?.uid]);
 
   // Subscribe to family members when familyGroup is active and verified
   useEffect(() => {
@@ -894,7 +1020,37 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Notifications: Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
+        {/* Notifications: Idle Sign-Out, Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
+        {idleSignedOutNotice && !firebaseUser && (
+          <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                <strong>{t.app.idleSignedOutTitle}</strong> {t.app.idleSignedOutDesc}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIdleSignedOutNotice(false);
+                  setAuthModalOpen(true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold whitespace-nowrap"
+              >
+                {t.app.signBackIn}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIdleSignedOutNotice(false)}
+                className={`px-2.5 py-1.5 rounded-lg border ${activeTheme.border}`}
+              >
+                {t.app.dismiss}
+              </button>
+            </div>
+          </div>
+        )}
+
         {firebaseUser && !firebaseUser.emailVerified && (
           <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
             <span>{t.app.verifyBanner}</span>
