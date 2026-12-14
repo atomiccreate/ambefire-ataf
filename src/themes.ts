@@ -145,86 +145,86 @@ export const THEMES: ThemeDefinition[] = [
 
   // --- ADULT MODE THEMES (18+ ONLY) ---
   {
-    id: 'obsidian-volt',
-    name: 'Obsidian Volt',
+    id: 'amberfire',
+    name: 'Amberfire',
     category: 'adult',
-    tagline: 'Signature VENEX dark slate with red & blue precision',
+    tagline: 'Signature volcanic obsidian with blazing amber & ember precision',
     isDark: true,
     svgKind: 'obsidian',
-    bgPage: 'bg-[#090E1A]',
-    bgSurface: 'bg-[#111827]',
-    bgSubtle: 'bg-[#172033]',
-    border: 'border-[#1F2937]',
-    textPrimary: 'text-[#F8FAFC]',
-    textSecondary: 'text-[#94A3B8]',
-    accentBg: 'bg-[#2563EB]',
-    accentHover: 'hover:bg-[#1D4ED8]',
-    accentText: 'text-[#60A5FA]',
-    accentRing: 'focus-visible:ring-[#2563EB]',
-    swatchPrimary: '#DC2626',
-    swatchSecondary: '#2563EB',
+    bgPage: 'bg-[#0C0806]',
+    bgSurface: 'bg-[#17110D]',
+    bgSubtle: 'bg-[#221913]',
+    border: 'border-[#3B2A1E]',
+    textPrimary: 'text-[#FEF7EE]',
+    textSecondary: 'text-[#D6B89C]',
+    accentBg: 'bg-[#EA580C]',
+    accentHover: 'hover:bg-[#C2410C]',
+    accentText: 'text-[#FBBF24]',
+    accentRing: 'focus-visible:ring-[#F59E0B]',
+    swatchPrimary: '#F59E0B',
+    swatchSecondary: '#EA580C',
   },
   {
     id: 'crimson-steel',
-    name: 'Crimson Steel',
+    name: 'Ember Steel',
     category: 'adult',
-    tagline: 'Charcoal titanium with sharp scarlet focus',
+    tagline: 'Smoked charcoal steel with blazing scarlet focus',
     isDark: true,
     svgKind: 'crimson',
-    bgPage: 'bg-[#121215]',
-    bgSurface: 'bg-[#1B1B20]',
-    bgSubtle: 'bg-[#23232A]',
-    border: 'border-[#2E2E38]',
-    textPrimary: 'text-[#F4F4F5]',
-    textSecondary: 'text-[#A1A1AA]',
+    bgPage: 'bg-[#120D0D]',
+    bgSurface: 'bg-[#1C1414]',
+    bgSubtle: 'bg-[#261B1B]',
+    border: 'border-[#3E2727]',
+    textPrimary: 'text-[#FAF5F5]',
+    textSecondary: 'text-[#C4A8A8]',
     accentBg: 'bg-[#DC2626]',
     accentHover: 'hover:bg-[#B91C1C]',
-    accentText: 'text-[#F87171]',
+    accentText: 'text-[#FB923C]',
     accentRing: 'focus-visible:ring-[#DC2626]',
     swatchPrimary: '#DC2626',
-    swatchSecondary: '#52525B',
+    swatchSecondary: '#F97316',
   },
   {
-    id: 'cobalt-editorial',
-    name: 'Cobalt Editorial',
+    id: 'amber-parchment',
+    name: 'Amber Parchment',
     category: 'adult',
-    tagline: 'Daylight architectural paper & deep ink contrast',
+    tagline: 'Sunlit ivory parchment & warm espresso contrast',
     isDark: false,
     svgKind: 'cobalt',
-    bgPage: 'bg-[#F8FAFC]',
+    bgPage: 'bg-[#FFFBF5]',
     bgSurface: 'bg-white',
-    bgSubtle: 'bg-[#F1F5F9]',
-    border: 'border-[#E2E8F0]',
-    textPrimary: 'text-[#0F172A]',
-    textSecondary: 'text-[#475569]',
-    accentBg: 'bg-[#0F172A]',
-    accentHover: 'hover:bg-[#1E293B]',
-    accentText: 'text-[#1D4ED8]',
-    accentRing: 'focus-visible:ring-[#1D4ED8]',
-    swatchPrimary: '#0F172A',
-    swatchSecondary: '#1D4ED8',
+    bgSubtle: 'bg-[#FEF3E2]',
+    border: 'border-[#F3D9B1]',
+    textPrimary: 'text-[#1C140D]',
+    textSecondary: 'text-[#78593E]',
+    accentBg: 'bg-[#B45309]',
+    accentHover: 'hover:bg-[#92400E]',
+    accentText: 'text-[#B45309]',
+    accentRing: 'focus-visible:ring-[#D97706]',
+    swatchPrimary: '#D97706',
+    swatchSecondary: '#1C140D',
   },
 
   // --- WORK MODE THEME ---
   {
     id: 'executive-slate',
-    name: 'Executive Slate',
+    name: 'Executive Hearth',
     category: 'work',
-    tagline: 'High-signal daylight workspace for deep focus',
+    tagline: 'Crisp warm daylight workspace built for deep focus',
     isDark: false,
     svgKind: 'executive',
-    bgPage: 'bg-[#F4F6F9]',
+    bgPage: 'bg-[#F8F6F3]',
     bgSurface: 'bg-white',
-    bgSubtle: 'bg-[#EEF2F6]',
-    border: 'border-[#CBD5E1]',
-    textPrimary: 'text-[#0F172A]',
-    textSecondary: 'text-[#475569]',
-    accentBg: 'bg-[#1D4ED8]',
-    accentHover: 'hover:bg-[#1E40AF]',
-    accentText: 'text-[#1D4ED8]',
-    accentRing: 'focus-visible:ring-[#1D4ED8]',
-    swatchPrimary: '#1D4ED8',
-    swatchSecondary: '#0F172A',
+    bgSubtle: 'bg-[#F3EFE8]',
+    border: 'border-[#DDD5C7]',
+    textPrimary: 'text-[#181410]',
+    textSecondary: 'text-[#5C5349]',
+    accentBg: 'bg-[#C2410C]',
+    accentHover: 'hover:bg-[#9A3412]',
+    accentText: 'text-[#C2410C]',
+    accentRing: 'focus-visible:ring-[#C2410C]',
+    swatchPrimary: '#C2410C',
+    swatchSecondary: '#181410',
   },
 ];
 
@@ -233,10 +233,17 @@ export const ADULT_THEMES = THEMES.filter((t) => t.category === 'adult');
 export const WORK_THEMES = THEMES.filter((t) => t.category === 'work');
 
 export function getThemeById(id: string): ThemeDefinition {
-  const normalizedId = id === 'burrito' || id === 'sanjitho' ? 'burrito-sanjitho' : id;
+  const normalizedId =
+    id === 'burrito' || id === 'sanjitho'
+      ? 'burrito-sanjitho'
+      : id === 'obsidian-volt'
+      ? 'amberfire'
+      : id === 'cobalt-editorial'
+      ? 'amber-parchment'
+      : id;
   return (
     THEMES.find((t) => t.id === normalizedId) ??
-    THEMES.find((t) => t.id === 'obsidian-volt') ??
+    THEMES.find((t) => t.id === 'amberfire') ??
     THEMES[0]
   );
 }
@@ -244,7 +251,7 @@ export function getThemeById(id: string): ThemeDefinition {
 export function getDefaultThemeForMode(mode: AccountMode): string {
   if (mode === 'child') return 'ai-bunny';
   if (mode === 'work') return 'executive-slate';
-  return 'obsidian-volt';
+  return 'amberfire';
 }
 
 export function calculateAge(birthDate: string, referenceDate: Date = new Date()): number {

@@ -40,7 +40,7 @@ export function ThemeGallery({
           <button
             type="button"
             onClick={onSimulateTurn18}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className={`px-4 py-2 text-xs font-semibold rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white flex items-center gap-1.5 whitespace-nowrap shrink-0`}
           >
             <Sparkles className="w-3.5 h-3.5" />
             {t.themes.testTurn18}
@@ -65,14 +65,14 @@ export function ThemeGallery({
                 onClick={() => onSelectTheme(item)}
                 className={`text-left p-4 rounded-xl border transition-all flex flex-col gap-3 ${
                   isSelected
-                    ? 'border-blue-500 ring-2 ring-blue-500/30'
-                    : `${activeTheme.border} hover:border-blue-400/60`
+                    ? 'border-amber-500 ring-2 ring-amber-500/30'
+                    : `${activeTheme.border} hover:border-amber-400/60`
                 } ${activeTheme.bgSurface}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <MascotAvatar theme={item} sizeClass="w-14 h-14" />
                   {isSelected && (
-                    <span className="p-1.5 rounded-full bg-blue-600 text-white">
+                    <span className={`p-1.5 rounded-full ${activeTheme.accentBg} text-white`}>
                       <Check className="w-3.5 h-3.5" />
                     </span>
                   )}
@@ -105,10 +105,10 @@ export function ThemeGallery({
                 disabled={locked}
                 onClick={() => onSelectTheme(item)}
                 className={`text-left p-4 rounded-xl border transition-all space-y-3 ${
-                  locked ? 'opacity-55 cursor-not-allowed' : 'hover:border-blue-400/60'
+                  locked ? 'opacity-55 cursor-not-allowed' : 'hover:border-amber-400/60'
                 } ${
                   isSelected
-                    ? 'border-blue-500 ring-2 ring-blue-500/30'
+                    ? 'border-amber-500 ring-2 ring-amber-500/30'
                     : activeTheme.border
                 } ${activeTheme.bgSurface}`}
               >
@@ -126,7 +126,7 @@ export function ThemeGallery({
                   {locked ? (
                     <Lock className="w-4 h-4 text-amber-500" />
                   ) : isSelected ? (
-                    <Check className="w-4 h-4 text-blue-500" />
+                    <Check className={`w-4 h-4 ${activeTheme.accentText}`} />
                   ) : null}
                 </div>
                 <div>
@@ -157,10 +157,10 @@ export function ThemeGallery({
                 disabled={locked}
                 onClick={() => onSelectTheme(item)}
                 className={`text-left p-4 rounded-xl border transition-all space-y-3 ${
-                  locked ? 'opacity-55 cursor-not-allowed' : 'hover:border-blue-400/60'
+                  locked ? 'opacity-55 cursor-not-allowed' : 'hover:border-amber-400/60'
                 } ${
                   isSelected
-                    ? 'border-blue-500 ring-2 ring-blue-500/30'
+                    ? 'border-amber-500 ring-2 ring-amber-500/30'
                     : activeTheme.border
                 } ${activeTheme.bgSurface}`}
               >
@@ -178,7 +178,7 @@ export function ThemeGallery({
                   {locked ? (
                     <Lock className="w-4 h-4 text-amber-500" />
                   ) : isSelected ? (
-                    <Check className="w-4 h-4 text-blue-500" />
+                    <Check className={`w-4 h-4 ${activeTheme.accentText}`} />
                   ) : null}
                 </div>
                 <div>

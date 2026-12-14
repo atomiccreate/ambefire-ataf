@@ -1,13 +1,14 @@
-# VEXEL AI by ATAF — Security Specification
+# Amberfire by ATAF — Security Specification
 
 ## 1. Data Invariants
 1. **User Isolation & PII Protection**: `/users/{userId}` contains `email` and `birthDate` PII. Only `request.auth.uid == userId` with verified auth may read or write their profile. No `list` access is permitted on `/users`.
 2. **Family Ownership & Master Gate**: `/families/{familyId}` can only be created, modified, or deleted by its `parentUid == request.auth.uid`. `parentUid` and `createdAt` are immutable after creation.
 3. **Child Member Subcollection Relational Sync**: Every `/families/{familyId}/members/{memberId}` document MUST reference an existing parent `/families/{familyId}` document (`exists(...)` + `parentUid` equality). Only the family's `parentUid` can create, remove, or change parental control fields (`forceChildMode`, `roastsAllowed`, `dailyLimitMinutes`, `allowTicTacToe`, `allowChess`, `allowConnectFour`, `workModeBlocked`). A linked child (`childUid == request.auth.uid`) may only update their `themeId`, `minutesUsedToday`, and `updatedAt`.
-4. **Temporal & ID Integrity**: All document IDs (`userId`, `familyId`, `memberId`, `roastId`, `gameId`) must match `^[a-zA-Z0-9_\-]+$` and `<= 128` chars. All `createdAt` and `updatedAt` fields must equal `request.time`.
+4. **Temporal & ID Integrity**: All document IDs (`userId`, `familyId`, `memberId`, `roastId`, `gameId`, `reportId`) must match `^[a-zA-Z0-9_\-]+$` and `<= 128` chars. All `createdAt` and `updatedAt` fields must equal `request.time`.
 5. **Private Subcollections**: `/users/{userId}/roasts/{roastId}`, `/users/{userId}/games/{gameId}`, `/users/{userId}/chats/{chatId}`, `/users/{userId}/chats/{chatId}/messages/{messageId}`, `/users/{userId}/connectedApps/{appId}`, and `/users/{userId}/appActions/{actionId}` are strictly owner-only (`isVerified()` on writes) and enforce `ownerUid == request.auth.uid`, valid `https?://` URL patterns, bounded `contacts.size() <= 25`, and immutable `createdAt`/`id`/`ownerUid`. Chat messages enforce a Master Gate `exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId))` on create and max `text.size() <= 16000`.
+6. **Atomic PSD Security Reports (`/securityReports/{reportId}`)**: Verified users may only create reports with `reporterUid == request.auth.uid`, initial `status == 'pending_review'`, empty `adminNote`/`reviewedBy`, and valid bounded strings/enums. Read/list access is restricted to the report's `reporterUid == request.auth.uid` OR `isAdmin()` (requiring `request.auth.token.email_verified == true && request.auth.token.email == 'atomicdev2103@gmail.com'`). Only `isAdmin()` may update review fields (`status`, `adminNote`, `reviewedBy`, `updatedAt`) or delete reports, with terminal state locking unless `isAdmin()`.
 
-## 2. The "Dirty Dozen" Adversarial Payloads
+## 2. The "Dirty Dozen" + Atomic PSD Adversarial Payloads
 1. **Unauthenticated Profile Read**: Unauthenticated client attempts `get /users/user_1`. Expected: `PERMISSION_DENIED`.
 2. **Cross-User PII Read**: Signed-in `user_2` attempts `get /users/user_1`. Expected: `PERMISSION_DENIED`.
 3. **User Collection Scrape**: Signed-in `user_2` attempts `list /users`. Expected: `PERMISSION_DENIED`.
@@ -20,3 +21,6 @@
 10. **Child Bypassing Parental Lock**: Linked child (`childUid == "child_1"`) attempts to update `/families/fam_1/members/m_1` setting `forceChildMode: false` or `roastsAllowed: "kid-safe"`. Expected: `PERMISSION_DENIED`.
 11. **Oversized String / Denial of Wallet**: `user_1` creates `/users/user_1/roasts/r_1` with a 5000-character `text` field (`> 1200`). Expected: `PERMISSION_DENIED`.
 12. **ID Poisoning**: `user_1` creates `/families/invalid$id/members/m_1`. Expected: `PERMISSION_DENIED`.
+13. **Atomic PSD Status Escalation / Pre-Reviewed Report**: Regular user `user_2` creates `/securityReports/rep_1` with `status: 'confirmed_issue'` or attempts to update their own report to `'reviewed_safe'`. Expected: `PERMISSION_DENIED`.
+14. **Admin Email Spoof Attack**: Attacker signs in with `email: 'atomicdev2103@gmail.com'` and `email_verified: false` to read all `/securityReports`. Expected: `PERMISSION_DENIED`.
+15. **Cross-User Security Report List**: Regular user `user_2` executes `list /securityReports` without `where('reporterUid', '==', 'user_2')`. Expected: `PERMISSION_DENIED`.

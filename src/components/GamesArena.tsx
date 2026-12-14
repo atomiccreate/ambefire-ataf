@@ -17,6 +17,9 @@ import { MascotAvatar, VenexThunderboltLogo } from './Branding';
 import { ChessPieceKey, ChessPieceSvg } from './ChessPieces';
 import { BattleshipGame } from './BattleshipGame';
 import { CheckersGame, ReversiGame } from './CheckersReversiGames';
+import { UnoGame } from './UnoGame';
+import { MancalaGame } from './MancalaGame';
+import { Card21Game } from './Card21Game';
 
 interface GamesArenaProps {
   mode: AccountMode;
@@ -469,11 +472,16 @@ export function GamesArena({
     setBanter(text);
   }, []);
 
+  const soundOnRef = useRef(soundOn);
+  useEffect(() => {
+    soundOnRef.current = soundOn;
+  }, [soundOn]);
+
   const handlePlayTone = useCallback(
     (freq: number, duration = 0.08, type: OscillatorType = 'sine') => {
-      playTone(freq, duration, type, soundOn);
+      playTone(freq, duration, type, soundOnRef.current);
     },
-    [soundOn]
+    []
   );
 
   const handleExtMatchEnd = useCallback(
@@ -546,7 +554,7 @@ export function GamesArena({
         result: 'win',
         movesCount: chessGame.history().length,
       });
-      void fetchAiBanter('VENEX AI ran out of time on the chess clock!');
+      void fetchAiBanter('Amberfire ran out of time on the chess clock!');
     }
   }, [gameType, chessStatus, timeControl, whiteSeconds, blackSeconds, chessGame, level, soundOn, onRecordMatch, fetchAiBanter, gt.chessLoss, gt.chessWin]);
 
@@ -598,7 +606,7 @@ export function GamesArena({
         playTone(220, 0.22, 'sawtooth', soundOn);
         void onRecordMatch({ gameType: 'tictactoe', level, result: 'loss', movesCount: next.filter(Boolean).length });
         onLogActivityMinutes(2);
-        void fetchAiBanter('VENEX AI won Tic-Tac-Toe!');
+        void fetchAiBanter('Amberfire won Tic-Tac-Toe!');
       } else if (next.every(Boolean)) {
         setTttStatus('DRAW');
         void onRecordMatch({ gameType: 'tictactoe', level, result: 'draw', movesCount: 9 });
@@ -657,7 +665,7 @@ export function GamesArena({
       return;
     }
 
-    // Evaluate board from Black (VENEX)'s perspective: <= 150 centipawns means VENEX is behind or roughly equal
+    // Evaluate board from Black (Amberfire)'s perspective: <= 150 centipawns means Amberfire is behind or roughly equal
     const blackScore = evaluateChessBoard(chessGame);
     if (chessGame.isDraw() || blackScore <= 150) {
       if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -728,9 +736,9 @@ export function GamesArena({
         playTone(aiMove.captured ? 300 : 380, 0.08, 'sine', soundOn);
         if (!finishChessIfOver(afterAi)) {
           if (afterAi.inCheck()) {
-            void fetchAiBanter('VENEX put the player in check!', aiMove.san);
+            void fetchAiBanter('Amberfire put the player in check!', aiMove.san);
           } else if (aiMove.captured) {
-            void fetchAiBanter('VENEX captured a piece.', aiMove.san);
+            void fetchAiBanter('Amberfire captured a piece.', aiMove.san);
           }
         }
       }
@@ -830,7 +838,7 @@ export function GamesArena({
         playTone(210, 0.22, 'sawtooth', soundOn);
         void onRecordMatch({ gameType: 'connect4', level, result: 'loss', movesCount: next.flat().filter(Boolean).length });
         onLogActivityMinutes(3);
-        void fetchAiBanter('VENEX AI won Connect Four!');
+        void fetchAiBanter('Amberfire won Connect Four!');
       } else if (next[0].every(Boolean)) {
         setC4Status('DRAW');
         void onRecordMatch({ gameType: 'connect4', level, result: 'draw', movesCount: 42 });
@@ -849,27 +857,30 @@ export function GamesArena({
   return (
     <div className="space-y-6">
       {/* Arena Controls Bar */}
-      <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-4 flex flex-wrap items-center justify-between gap-4`}>
-        <div className="flex flex-wrap items-center gap-2">
-          {(['battleship', 'chess', 'checkers', 'reversi', 'connect4', 'tictactoe'] as GameType[]).map((gid) => (
-            <button
-              key={gid}
-              type="button"
-              onClick={() => {
-                setGameType(gid);
-                setExtThinking(false);
-                setExtStatus('PLAYING');
-              }}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                gameType === gid
-                  ? `${theme.accentBg} text-white border-transparent`
-                  : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
-              }`}
-            >
-              {gt.names[gid]}
-            </button>
-          ))}
-        </div>
+      <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-4 space-y-3`}>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              ['uno', 'mancala', 'duel21', 'battleship', 'chess', 'checkers', 'reversi', 'connect4', 'tictactoe'] as GameType[]
+            ).map((gid) => (
+              <button
+                key={gid}
+                type="button"
+                onClick={() => {
+                  setGameType(gid);
+                  setExtThinking(false);
+                  setExtStatus('PLAYING');
+                }}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  gameType === gid
+                    ? `${theme.accentBg} text-white border-transparent`
+                    : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
+                }`}
+              >
+                {gt.names[gid]}
+              </button>
+            ))}
+          </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <span className={`text-xs font-medium ${theme.textSecondary}`}>{gt.levelLabel}</span>
@@ -895,6 +906,10 @@ export function GamesArena({
           >
             {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
+        </div>
+        </div>
+        <div className={`text-[11px] font-medium pt-1 border-t ${theme.border} ${theme.textSecondary}`}>
+          {gt.modeArenaNote[mode]}
         </div>
       </div>
 
@@ -938,6 +953,42 @@ export function GamesArena({
             />
           ) : gameType === 'reversi' ? (
             <ReversiGame
+              theme={theme}
+              level={level}
+              language={language}
+              onPlayTone={handlePlayTone}
+              onMatchEnd={handleExtMatchEnd}
+              onStatusUpdate={handleStatusUpdate}
+              onBanterEvent={handleExtBanter}
+              onThinkingChange={setExtThinking}
+              onMatchStatusChange={setExtStatus}
+            />
+          ) : gameType === 'uno' ? (
+            <UnoGame
+              theme={theme}
+              level={level}
+              language={language}
+              onPlayTone={handlePlayTone}
+              onMatchEnd={handleExtMatchEnd}
+              onStatusUpdate={handleStatusUpdate}
+              onBanterEvent={handleExtBanter}
+              onThinkingChange={setExtThinking}
+              onMatchStatusChange={setExtStatus}
+            />
+          ) : gameType === 'mancala' ? (
+            <MancalaGame
+              theme={theme}
+              level={level}
+              language={language}
+              onPlayTone={handlePlayTone}
+              onMatchEnd={handleExtMatchEnd}
+              onStatusUpdate={handleStatusUpdate}
+              onBanterEvent={handleExtBanter}
+              onThinkingChange={setExtThinking}
+              onMatchStatusChange={setExtStatus}
+            />
+          ) : gameType === 'duel21' ? (
+            <Card21Game
               theme={theme}
               level={level}
               language={language}
@@ -1103,11 +1154,11 @@ export function GamesArena({
                 return (
                   <div className="max-w-[490px] mx-auto space-y-2.5">
                     {/* Top Player / Captured Pieces & Chess Clock Bar */}
-                    <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${topTurnActive ? 'border-blue-500' : theme.border} ${theme.bgSubtle} min-h-[42px]`}>
+                    <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${topTurnActive ? 'border-amber-500' : theme.border} ${theme.bgSubtle} min-h-[42px]`}>
                       <div className="flex items-center gap-2">
                         <span className={`w-3 h-3 rounded-full border ${chessFlipped ? 'bg-[#FAF7F0] border-slate-500' : 'bg-[#1E2430] border-slate-600'}`} />
                         <span className="text-xs font-semibold">
-                          {chessFlipped ? gt.youWhite : `VENEX AI (${lvlLabel})`}
+                          {chessFlipped ? gt.youWhite : `Amberfire (${lvlLabel})`}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1279,11 +1330,11 @@ export function GamesArena({
                     </div>
 
                     {/* Bottom Player / Captured Pieces & Chess Clock Bar */}
-                    <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${bottomTurnActive ? 'border-blue-500' : theme.border} ${theme.bgSubtle} min-h-[42px]`}>
+                    <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${bottomTurnActive ? 'border-amber-500' : theme.border} ${theme.bgSubtle} min-h-[42px]`}>
                       <div className="flex items-center gap-2">
                         <span className={`w-3 h-3 rounded-full border ${chessFlipped ? 'bg-[#1E2430] border-slate-600' : 'bg-[#FAF7F0] border-slate-500'}`} />
                         <span className="text-xs font-semibold">
-                          {chessFlipped ? `VENEX AI (${lvlLabel})` : gt.youWhite}
+                          {chessFlipped ? `Amberfire (${lvlLabel})` : gt.youWhite}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1415,7 +1466,7 @@ export function GamesArena({
           )}
         </div>
 
-        {/* Right Column: VENEX Opponent Reactions & Match Log */}
+        {/* Right Column: Amberfire Opponent Reactions & Match Log */}
         <div className="lg:col-span-4 space-y-4">
           <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-3`}>
             {(() => {

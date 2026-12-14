@@ -330,7 +330,7 @@ export function CheckersGame({
     if (playerHasWon) {
       setStatus('WIN');
       onPlayTone(820, 0.22, 'triangle');
-      onMatchEnd('win', nextMovesCount, 'Player won Checkers against VENEX!');
+      onMatchEnd('win', nextMovesCount, 'Player won Checkers against Amberfire!');
       return;
     }
 
@@ -358,9 +358,9 @@ export function CheckersGame({
       if (playerLegalNext.length === 0) {
         setStatus('LOSS');
         onPlayTone(200, 0.24, 'sawtooth');
-        onMatchEnd('loss', updatedCount, 'VENEX AI won the Checkers match!');
+        onMatchEnd('loss', updatedCount, 'Amberfire won the Checkers match!');
       } else if (capturedAny && aiTurn.steps.length > 1) {
-        onBanterEvent('VENEX landed a multi-jump in Checkers!');
+        onBanterEvent('Amberfire landed a multi-jump in Checkers!');
       }
       setAiThinking(false);
     }, 520);
@@ -726,7 +726,7 @@ export function ReversiGame({
       res,
       totalMoves,
       `Reversi ended ${p}-${ai} (${res})!`,
-      `Final score: You ${p} – VENEX ${ai}`
+      `Final score: You ${p} – Amberfire ${ai}`
     );
   };
 
@@ -751,7 +751,7 @@ export function ReversiGame({
       onPlayTone(360, 0.07, 'sine');
 
       if ((aiMove.r === 0 || aiMove.r === 7) && (aiMove.c === 0 || aiMove.c === 7)) {
-        onBanterEvent('VENEX grabbed a corner square in Othello!');
+        onBanterEvent('Amberfire grabbed a corner square in Othello!');
       }
 
       const playerHasMoves = getValidReversiMoves(afterAi, 'P').length > 0;

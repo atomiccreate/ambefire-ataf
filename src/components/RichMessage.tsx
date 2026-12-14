@@ -117,7 +117,7 @@ function renderInline(
             target="_blank"
             rel="noopener noreferrer"
             title={matchedSource.title || matchedSource.uri}
-            className="inline-flex items-center justify-center align-super mx-0.5 px-1.5 py-0 rounded bg-blue-500/15 text-blue-500 hover:bg-blue-500/25 text-[10px] font-bold font-mono leading-tight transition-colors"
+            className="inline-flex items-center justify-center align-super mx-0.5 px-1.5 py-0 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 text-[10px] font-bold font-mono leading-tight transition-colors"
           >
             {token.slice(1, -1)}
           </a>
@@ -134,7 +134,7 @@ function renderInline(
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-blue-500 hover:underline font-medium"
+            className="text-amber-500 hover:underline font-medium"
           >
             {linkMatch[1]}
           </a>
@@ -151,7 +151,7 @@ function renderInline(
             href={cleanUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-blue-500 hover:underline font-medium break-all"
+            className="text-amber-500 hover:underline font-medium break-all"
           >
             {cleanUrl}
           </a>
@@ -319,7 +319,7 @@ function renderMarkdownBlock(
       elements.push(
         <blockquote
           key={`bq-${blockIdx}-${i}`}
-          className={`border-l-2 border-blue-500 pl-3 py-0.5 my-1.5 text-xs italic ${theme.textSecondary}`}
+          className={`border-l-2 border-amber-500 pl-3 py-0.5 my-1.5 text-xs italic ${theme.textSecondary}`}
         >
           {renderInline(quoteLines.join(' '), `bqt-${blockIdx}-${i}`, sources)}
         </blockquote>

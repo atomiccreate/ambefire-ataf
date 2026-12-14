@@ -11,8 +11,9 @@ import {
   Users,
   ExternalLink,
 } from 'lucide-react';
-import { AiBehaviorConfig, AppLanguage, ChatSource, ThemeDefinition, ThinkMode } from '../types';
+import { AiBehaviorConfig, AmberfireModelId, AppLanguage, ChatSource, ThemeDefinition, ThinkMode } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
+import { getModelsForMode, resolveModelForMode } from '../models';
 import { RichMessage } from './RichMessage';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
 
@@ -20,6 +21,7 @@ interface WorkWorkspaceProps {
   theme: ThemeDefinition;
   userName: string;
   language: AppLanguage;
+  defaultModel?: AmberfireModelId;
   defaultThinkMode?: ThinkMode;
   behavior?: AiBehaviorConfig;
   completionDing?: boolean;
@@ -38,11 +40,15 @@ export function WorkWorkspace({
   theme,
   userName,
   language,
+  defaultModel = 'workvx',
   defaultThinkMode = 'fast',
   behavior,
   completionDing = true,
 }: WorkWorkspaceProps) {
   const [selectedToolId, setSelectedToolId] = useState<WorkToolId>('summary');
+  const [selectedModel, setSelectedModel] = useState<AmberfireModelId>(() =>
+    resolveModelForMode(defaultModel, 'work')
+  );
   const [thinkMode, setThinkMode] = useState<ThinkMode>(defaultThinkMode);
   const [promptInput, setPromptInput] = useState('');
   const [output, setOutput] = useState('');
@@ -52,6 +58,12 @@ export function WorkWorkspace({
   const [statusNote, setStatusNote] = useState('');
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
+  const availableModels = getModelsForMode('work');
+  const activeModel = resolveModelForMode(selectedModel, 'work');
+
+  useEffect(() => {
+    setSelectedModel(resolveModelForMode(defaultModel, 'work'));
+  }, [defaultModel]);
 
   useEffect(() => {
     setThinkMode(defaultThinkMode);
@@ -76,6 +88,7 @@ export function WorkWorkspace({
         body: JSON.stringify({
           message: `[${activeTemplate.label}] ${promptInput.trim()}`,
           mode: 'work',
+          aiModel: activeModel,
           personaName: 'Executive Slate',
           userName,
           workTool: activeTemplate.label,
@@ -208,6 +221,33 @@ export function WorkWorkspace({
           </div>
         </div>
 
+        {/* Amberfire Work Model Selector (All 4 + WorkVX) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
+            {t.chat.modelLabel}
+          </span>
+          <div className={`flex flex-wrap items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
+            {availableModels.map((m) => {
+              const active = activeModel === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedModel(m.id)}
+                  title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    active
+                      ? `${theme.accentBg} text-white`
+                      : `${theme.textSecondary} hover:opacity-100`
+                  }`}
+                >
+                  {t.models[m.id].name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2">
           {WORK_TOOL_ICONS.map(({ id, icon: Icon }) => {
             const tpl = t.work.templates[id];
@@ -259,7 +299,9 @@ export function WorkWorkspace({
           <h3 className="text-base font-bold font-display">
             {activeTemplate.label} {t.work.outputSuffix}
           </h3>
-          <span className={`text-xs ${theme.textSecondary}`}>Executive Slate</span>
+          <span className={`text-xs ${theme.textSecondary}`}>
+            {t.models[activeModel].name} · Executive Slate
+          </span>
         </div>
         {output ? (
           <div className="flex-1 space-y-4">

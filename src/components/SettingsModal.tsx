@@ -17,6 +17,7 @@ import {
   UserCheck,
   Check,
   Bell,
+  Cpu,
 } from 'lucide-react';
 import {
   AccountMode,
@@ -27,6 +28,7 @@ import {
   ThemeDefinition,
 } from '../types';
 import { LANGUAGE_OPTIONS, getTranslations } from '../i18n';
+import { getModelsForMode, resolveModelForMode } from '../models';
 import { DEFAULT_APP_SETTINGS } from '../settings';
 import { playCompletionDing } from '../utils/sound';
 
@@ -94,6 +96,8 @@ export function SettingsModal({
 
   const localizedMode = t.modes[activeMode] || activeMode;
   const themeTagline = t.themeTaglines[theme.id] || theme.tagline;
+  const availableModels = getModelsForMode(activeMode);
+  const resolvedDefaultModel = resolveModelForMode(settings.defaultModel, activeMode);
 
   return (
     <div
@@ -159,6 +163,56 @@ export function SettingsModal({
 
           {activeTab === 'ai' && (
             <div className="space-y-5">
+              {/* Default AI Model */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-blue-500" />
+                  <label className="text-xs font-bold font-display">
+                    {t.settings.defaultModelTitle}
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {availableModels.map((m) => {
+                    const modelText = t.models[m.id];
+                    const isSelected = resolvedDefaultModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ ...settings, defaultModel: m.id })
+                        }
+                        className={`p-3 rounded-lg border text-left transition-colors ${
+                          isSelected
+                            ? `${theme.accentBg} text-white border-transparent`
+                            : `${theme.border} ${theme.bgSubtle}`
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold">{modelText.name}</span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              isSelected
+                                ? 'bg-white/20 text-white'
+                                : `${theme.bgSurface} ${theme.textSecondary}`
+                            }`}
+                          >
+                            {modelText.badge}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[11px] mt-1 ${
+                            isSelected ? 'text-white/85' : theme.textSecondary
+                          }`}
+                        >
+                          {modelText.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Default Thinking Speed */}
               <div className="space-y-2">
                 <label className="text-xs font-bold font-display block">

@@ -2,7 +2,7 @@ import { AtafActionRecord, ConnectedAtafApp } from './types';
 
 export function getDefaultBridgeUrl(siteUrl: string): string {
   const safe = normalizeSafeHttpUrl(siteUrl);
-  return safe ? `${safe}/api/venex-bridge` : '';
+  return safe ? `${safe}/api/amber-bridge` : '';
 }
 
 export function getDefaultAtafApps(ownerUid = 'guest'): ConnectedAtafApp[] {
@@ -17,7 +17,7 @@ export function getDefaultAtafApps(ownerUid = 'guest'): ConnectedAtafApp[] {
       userHandle: '',
       contacts: ['ATAF'],
       statsText: '',
-      bridgeUrl: 'https://chatterchap.netlify.app/api/venex-bridge',
+      bridgeUrl: '',
       connected: true,
       isBuiltIn: true,
     },
@@ -31,7 +31,7 @@ export function getDefaultAtafApps(ownerUid = 'guest'): ConnectedAtafApp[] {
       userHandle: '',
       contacts: ['ATAF'],
       statsText: '',
-      bridgeUrl: 'https://v0-janisland.vercel.app/api/venex-bridge',
+      bridgeUrl: '',
       connected: true,
       isBuiltIn: true,
     },
@@ -45,11 +45,41 @@ export function getDefaultAtafApps(ownerUid = 'guest'): ConnectedAtafApp[] {
       userHandle: '',
       contacts: ['ATAF'],
       statsText: '',
-      bridgeUrl: 'https://atomic-typing.vercel.app/api/venex-bridge',
+      bridgeUrl: '',
       connected: true,
       isBuiltIn: true,
     },
   ];
+}
+
+const LEGACY_EXAMPLE_CONTACT_RE = /^@?leena$/i;
+const LEGACY_EXAMPLE_WORD_RE = /\b@?leena\b/gi;
+
+export function replaceLegacyLeenaWithAtaf(text: string): string {
+  return String(text || '').replace(LEGACY_EXAMPLE_WORD_RE, 'ATAF');
+}
+
+export function sanitizeLegacyAtafAction(action: AtafActionRecord): AtafActionRecord {
+  const cleanRecipient = LEGACY_EXAMPLE_CONTACT_RE.test(String(action.recipient || '').trim())
+    ? 'ATAF'
+    : replaceLegacyLeenaWithAtaf(action.recipient || '');
+  const cleanSender = action.sender
+    ? LEGACY_EXAMPLE_CONTACT_RE.test(String(action.sender).trim())
+      ? 'ATAF'
+      : replaceLegacyLeenaWithAtaf(action.sender)
+    : action.sender;
+  const cleanLaunchUrl = String(action.launchUrl || '').replace(
+    /([?&](?:to|recipient|username)=)(?:%40|@)?leena\b/gi,
+    '$1ATAF'
+  );
+  return {
+    ...action,
+    sender: cleanSender,
+    recipient: cleanRecipient,
+    payload: replaceLegacyLeenaWithAtaf(action.payload || ''),
+    summary: replaceLegacyLeenaWithAtaf(action.summary || ''),
+    launchUrl: cleanLaunchUrl,
+  };
 }
 
 export function mergeConnectedAppsWithDefaults(
@@ -66,24 +96,48 @@ export function mergeConnectedAppsWithDefaults(
     const def = map.get(item.id);
     const trimmedBridge = typeof item.bridgeUrl === 'string' ? item.bridgeUrl.trim() : '';
     const isLegacyBuiltInBridge =
-      Boolean(def) && /\/api\/vexel-bridge\/?$/i.test(trimmedBridge);
+      Boolean(def) && /\/api\/(?:vexel|venex)-bridge\/?$/i.test(trimmedBridge);
+    const migratedCustomBridge =
+      !def && /\/api\/(?:vexel|venex)-bridge\/?$/i.test(trimmedBridge)
+        ? trimmedBridge.replace(/\/api\/(?:vexel|venex)-bridge\/?$/i, '/api/amber-bridge')
+        : trimmedBridge;
     const resolvedBridgeUrl =
-      trimmedBridge && !isLegacyBuiltInBridge
-        ? trimmedBridge
-        : def?.bridgeUrl || getDefaultBridgeUrl(item.url);
+      migratedCustomBridge && !isLegacyBuiltInBridge
+        ? migratedCustomBridge
+        : def?.bridgeUrl || '';
 
     const rawContacts = Array.isArray(item.contacts) ? item.contacts.slice(0, 25) : [];
+    const seen = new Set<string>();
+    const filteredContacts: string[] = [];
+    for (const rawContact of rawContacts) {
+      const cleaned = LEGACY_EXAMPLE_CONTACT_RE.test(String(rawContact).trim())
+        ? 'ATAF'
+        : replaceLegacyLeenaWithAtaf(String(rawContact).trim());
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        filteredContacts.push(cleaned);
+      }
+    }
     const migratedContacts =
-      def && rawContacts.length === 1 && /^leena$/i.test(String(rawContacts[0]).trim())
+      def && filteredContacts.length === 0 && def.contacts.length > 0
         ? def.contacts
-        : def && rawContacts.length === 0 && def.contacts.length > 0
-        ? def.contacts
-        : rawContacts;
+        : filteredContacts;
+
+    const rawHandle = typeof item.userHandle === 'string' ? item.userHandle.trim() : '';
+    const migratedHandle = LEGACY_EXAMPLE_CONTACT_RE.test(rawHandle)
+      ? ''
+      : replaceLegacyLeenaWithAtaf(rawHandle);
+    const migratedStats =
+      typeof item.statsText === 'string' ? replaceLegacyLeenaWithAtaf(item.statsText) : '';
 
     map.set(item.id, {
       ...item,
       ownerUid,
+      userHandle: migratedHandle,
       contacts: migratedContacts,
+      statsText: migratedStats,
       bridgeUrl: resolvedBridgeUrl,
       isBuiltIn: Boolean(def),
     });
@@ -100,7 +154,11 @@ export function loadLocalConnectedApps(storageKey: string): ConnectedAtafApp[] {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return defaults;
-    return mergeConnectedAppsWithDefaults(defaults, parsed as ConnectedAtafApp[], storageKey);
+    const merged = mergeConnectedAppsWithDefaults(defaults, parsed as ConnectedAtafApp[], storageKey);
+    if (/\bleena\b|\/api\/(?:vexel|venex)-bridge/i.test(raw)) {
+      saveLocalConnectedApps(storageKey, merged);
+    }
+    return merged;
   } catch {
     return defaults;
   }
@@ -121,7 +179,12 @@ export function loadLocalAppActions(storageKey: string): AtafActionRecord[] {
       localStorage.getItem(`vexel_ataf_actions_v1_${storageKey}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AtafActionRecord[]).slice(0, 30) : [];
+    if (!Array.isArray(parsed)) return [];
+    const cleaned = (parsed as AtafActionRecord[]).slice(0, 30).map(sanitizeLegacyAtafAction);
+    if (/\bleena\b/i.test(raw)) {
+      saveLocalAppActions(storageKey, cleaned);
+    }
+    return cleaned;
   } catch {
     return [];
   }

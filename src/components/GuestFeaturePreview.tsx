@@ -35,7 +35,7 @@ const SAMPLE_FILES: Array<{ path: string; code: string }> = [
 
 def main():
     store = TaskStore()
-    store.add("Build VENEX AI workflow", priority="high")
+    store.add("Build Amberfire workflow", priority="high")
     store.add("Test custom multi-file export", priority="medium")
     print(store.summary())
 
@@ -87,7 +87,7 @@ export function GuestFeaturePreview({
 }: GuestFeaturePreviewProps) {
   const [previewFileIdx, setPreviewFileIdx] = useState(0);
   const [previewSpice, setPreviewSpice] = useState<RoastSpice>('playful');
-  const [previewGame, setPreviewGame] = useState<'battleship' | 'tictactoe' | 'chess' | 'connect4'>('battleship');
+  const [previewGame, setPreviewGame] = useState<'battleship' | 'uno' | 'tictactoe' | 'chess' | 'connect4'>('uno');
 
   const t = getTranslations(language);
 
@@ -111,8 +111,8 @@ export function GuestFeaturePreview({
       {/* Guest Sign-In Gate + Clarification Banner */}
       <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5`}>
         <div className="flex items-start gap-4">
-          <div className="w-11 h-11 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center shrink-0">
-            <Lock className="w-5 h-5 text-blue-500" />
+          <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+            <Lock className="w-5 h-5 text-amber-500" />
           </div>
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -157,7 +157,7 @@ export function GuestFeaturePreview({
       <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} overflow-hidden`}>
         <div className={`px-5 py-3 border-b ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-2`}>
           <div className="flex items-center gap-2 text-xs font-semibold">
-            <Icon className="w-4 h-4 text-blue-500" />
+            <Icon className={`w-4 h-4 ${theme.accentText}`} />
             <span>{t.preview.interactivePreview}</span>
           </div>
           <span className={`text-[11px] ${theme.textSecondary}`}>{t.preview.exploreHint}</span>
@@ -185,7 +185,7 @@ export function GuestFeaturePreview({
                   </div>
                   <div className="text-sm font-bold mt-0.5 flex items-center gap-2">
                     <span className="inline-flex items-center gap-1">
-                      <Zap className="w-3.5 h-3.5 text-blue-500" /> {t.chat.quick}
+                      <Zap className="w-3.5 h-3.5 text-amber-500" /> {t.chat.quick}
                     </span>
                     <span>/</span>
                     <span className="inline-flex items-center gap-1">
@@ -274,6 +274,7 @@ export function GuestFeaturePreview({
                 <div className="flex flex-wrap items-center gap-2">
                   {(
                     [
+                      { id: 'uno', label: t.games.names.uno },
                       { id: 'battleship', label: t.games.names.battleship },
                       { id: 'chess', label: t.games.names.chess },
                       { id: 'connect4', label: t.games.names.connect4 },
@@ -303,6 +304,20 @@ export function GuestFeaturePreview({
               </div>
 
               <div className={`rounded-xl border ${theme.border} ${theme.bgSubtle} p-6 flex flex-col sm:flex-row items-center justify-between gap-6`}>
+                {previewGame === 'uno' && (
+                  <div className="p-4 rounded-xl bg-[#0F2B24] border border-emerald-500/35 flex items-center justify-center gap-2.5 w-48 shrink-0">
+                    <div className="w-14 h-20 rounded-lg border-2 border-rose-300/80 bg-gradient-to-br from-rose-600 to-red-700 text-white p-1.5 flex flex-col justify-between shadow-lg -rotate-6">
+                      <span className="text-[10px] font-black">7</span>
+                      <span className="text-lg font-black self-center">7</span>
+                      <span className="text-[10px] font-black self-end rotate-180">7</span>
+                    </div>
+                    <div className="w-14 h-20 rounded-lg border-2 border-amber-300/80 bg-gradient-to-br from-slate-800 to-slate-950 text-amber-300 p-1.5 flex flex-col justify-between shadow-lg rotate-6">
+                      <span className="text-[10px] font-black">+4</span>
+                      <span className="text-sm font-black self-center">WILD</span>
+                      <span className="text-[10px] font-black self-end rotate-180">+4</span>
+                    </div>
+                  </div>
+                )}
                 {previewGame === 'battleship' && (
                   <div className="grid grid-cols-5 gap-1.5 p-3 rounded-xl bg-[#0A192F] border border-cyan-500/35 w-44 shrink-0">
                     {[
@@ -401,7 +416,7 @@ export function GuestFeaturePreview({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2.5`}>
                 <div className="flex items-center gap-2 text-xs font-bold">
-                  <SlidersHorizontal className="w-4 h-4 text-blue-500" />
+                  <SlidersHorizontal className={`w-4 h-4 ${theme.accentText}`} />
                   {t.preview.workToolsTitle}
                 </div>
                 <ul className={`text-xs space-y-1.5 ${theme.textSecondary}`}>
@@ -443,13 +458,13 @@ export function GuestFeaturePreview({
               <div className={`p-4 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-3`}>
                 <div className="flex items-center justify-between text-xs">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <Clock className="w-3.5 h-3.5 text-blue-500" />
+                    <Clock className={`w-3.5 h-3.5 ${theme.accentText}`} />
                     {t.preview.dailyScreenLimit}
                   </span>
                   <span className="font-mono font-bold">{t.preview.screenLimitSample}</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-black/20 overflow-hidden">
-                  <div className="h-full w-2/5 bg-blue-500 rounded-full" />
+                  <div className={`h-full w-2/5 ${theme.accentBg} rounded-full`} />
                 </div>
                 <button
                   type="button"

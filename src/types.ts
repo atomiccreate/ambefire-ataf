@@ -16,7 +16,16 @@ export type AppLanguage =
 
 export type RoastSpice = 'kid-safe' | 'playful' | 'savage' | 'work-banter';
 
-export type GameType = 'tictactoe' | 'chess' | 'connect4' | 'battleship' | 'checkers' | 'reversi';
+export type GameType =
+  | 'tictactoe'
+  | 'chess'
+  | 'connect4'
+  | 'battleship'
+  | 'checkers'
+  | 'reversi'
+  | 'uno'
+  | 'mancala'
+  | 'duel21';
 
 export type GameLevel = 'easy' | 'medium' | 'hard';
 
@@ -184,11 +193,14 @@ export interface CouncilNote {
   keyPoint: string;
 }
 
+export type AmberfireModelId = 'amberx' | 'amberv' | 'firex' | 'firev' | 'workvx';
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
   timestamp: string;
+  modelId?: AmberfireModelId;
   sources?: ChatSource[];
   mood?: AiMood;
   atafActions?: AtafActionRecord[];
@@ -216,6 +228,7 @@ export interface AiBehaviorConfig {
 }
 
 export interface AppSettings {
+  defaultModel: AmberfireModelId;
   defaultThinkMode: ThinkMode;
   behavior: AiBehaviorConfig;
   expressionLevel: ExpressionLevel;
@@ -232,4 +245,46 @@ export interface ChatSession {
   mode: AccountMode;
   updatedAt: number;
   messages: ChatMessage[];
+}
+
+export type AtomicPsdSourceArea =
+  | 'auth'
+  | 'chat'
+  | 'roast'
+  | 'work'
+  | 'connect'
+  | 'family'
+  | 'manual';
+
+export type AtomicPsdSignalType =
+  | 'weak_password'
+  | 'unauthorized_access'
+  | 'rate_burst'
+  | 'unsafe_prompt'
+  | 'suspicious_link'
+  | 'child_safety'
+  | 'user_flag';
+
+export type AtomicPsdSeverity = 'low' | 'medium' | 'high';
+
+export type AtomicPsdStatus =
+  | 'pending_review'
+  | 'reviewed_safe'
+  | 'confirmed_issue'
+  | 'dismissed';
+
+export interface AtomicPsdReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  sourceArea: AtomicPsdSourceArea;
+  signalType: AtomicPsdSignalType;
+  severity: AtomicPsdSeverity;
+  summary: string;
+  evidence: string;
+  status: AtomicPsdStatus;
+  adminNote: string;
+  reviewedBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
 }

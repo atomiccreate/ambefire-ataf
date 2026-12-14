@@ -20,7 +20,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('VENEX AI ErrorBoundary:', error, errorInfo);
+    console.error('Amberfire ErrorBoundary:', error, errorInfo);
   }
 
   public render() {
@@ -36,14 +36,14 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen bg-[#090E1A] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-4">
-            <h2 className="text-xl font-bold font-display">Something interrupted VENEX AI</h2>
-            <p className="text-sm text-slate-300 leading-relaxed break-words">{friendly}</p>
+        <div className="min-h-screen bg-[#0C0806] text-[#FEF7EE] flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-[#17110D] border border-[#3B2A1E] rounded-xl p-6 space-y-4">
+            <h2 className="text-xl font-bold font-display">Something interrupted Amberfire</h2>
+            <p className="text-sm text-[#D6B89C] leading-relaxed break-words">{friendly}</p>
             <button
               type="button"
               onClick={() => this.setState({ hasError: false, errorMessage: '' })}
-              className="px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
+              className="px-4 py-2 text-sm font-medium bg-[#EA580C] hover:bg-[#C2410C] text-white rounded-lg transition-colors"
             >
               Recover Workspace
             </button>

@@ -23,10 +23,15 @@ const requiredAssertions: Array<[string, RegExp]> = [
   ['ConnectedApp contacts bounded array guard', /data\.contacts\.size\(\)\s*<=\s*25/],
   ['ConnectedApp HTTPS URL validation', /data\.url\.matches\('\^https\?:\/\/\[/],
   ['AppAction immutable writes', /match \/appActions\/\{actionId\}[\s\S]*allow update:\s*if false;/],
+  ['Bootstrapped verified Admin helper', /function isAdmin\(\)[\s\S]*isVerified\(\)[\s\S]*atomicdev2103@gmail\.com/],
+  ['Atomic PSD SecurityReport validator', /function isValidSecurityReport\(data,\s*rid\)/],
+  ['Atomic PSD reporterUid scoped list & create', /match \/securityReports\/\{reportId\}[\s\S]*resource\.data\.reporterUid\s*==\s*request\.auth\.uid/],
+  ['Atomic PSD pending_review initial status guard', /request\.resource\.data\.status\s*==\s*'pending_review'/],
+  ['Atomic PSD admin-only review update & terminal lock', /allow update:[\s\S]*isAdmin\(\)[\s\S]*affectedKeys\(\)\.hasOnly\(\[\s*'status',\s*'adminNote',\s*'reviewedBy',\s*'updatedAt'\s*\]\)/],
 ];
 
 for (const [label, pattern] of requiredAssertions) {
   assert.ok(pattern.test(rules), `Security invariant missing: ${label}`);
 }
 
-console.log('All Dirty Dozen security rule invariants verified.');
+console.log('All security rule invariants verified.');

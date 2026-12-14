@@ -27,15 +27,20 @@ import {
   ChevronRight,
   Compass,
   Lightbulb,
+  Flag,
 } from 'lucide-react';
 import {
   AccountMode,
   AiActStyle,
   AiBehaviorConfig,
   AiMood,
+  AmberfireModelId,
   AppLanguage,
   AppSettings,
   AtafActionRecord,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
   ChatFocus,
   ChatMessage,
   ChatSession,
@@ -44,6 +49,8 @@ import {
   ThemeDefinition,
   ThinkMode,
 } from '../types';
+import { getModelsForMode, resolveModelForMode } from '../models';
+import { scanAtomicPsdSignals } from '../utils/atomicPsd';
 import { normalizeSafeHttpUrl } from '../atafApps';
 import {
   formatLocalizedDate,
@@ -111,6 +118,14 @@ interface ChatPanelProps {
   onOpenSettings: () => void;
   clearChatsNonce: number;
   onLogActivityMinutes: (mins: number) => void;
+  onLogAtomicPsdSignal?: (input: {
+    sourceArea: AtomicPsdSourceArea;
+    signalType: AtomicPsdSignalType;
+    severity: AtomicPsdSeverity;
+    summary: string;
+    evidence?: string;
+    manual?: boolean;
+  }) => void | Promise<unknown>;
 }
 
 interface AttachedFile {
@@ -286,6 +301,7 @@ export function ChatPanel({
   onOpenSettings,
   clearChatsNonce,
   onLogActivityMinutes,
+  onLogAtomicPsdSignal,
 }: ChatPanelProps) {
   const [sessions, setSessions] = useState<ChatSession[]>(() => loadLocalSessions(storageKey));
   const [activeChatId, setActiveChatId] = useState<string>(() => {
@@ -327,9 +343,16 @@ export function ChatPanel({
 
   const [enhancing, setEnhancing] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [flaggedMsgIds, setFlaggedMsgIds] = useState<Record<string, boolean>>({});
 
   const thinkMode: ThinkMode = settings.defaultThinkMode;
   const behavior: AiBehaviorConfig = settings.behavior;
+  const availableModels = getModelsForMode(mode);
+  const activeModel = resolveModelForMode(settings.defaultModel, mode);
+
+  const setActiveModel = (nextModel: AmberfireModelId) => {
+    onUpdateSettings({ ...settings, defaultModel: nextModel });
+  };
 
   const setThinkMode = (nextMode: ThinkMode) => {
     onUpdateSettings({ ...settings, defaultThinkMode: nextMode });
@@ -345,6 +368,7 @@ export function ChatPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recentSendTimesRef = useRef<number[]>([]);
 
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
@@ -627,6 +651,7 @@ export function ChatPanel({
 
     const effectiveFocus = overrideFocus ?? focus;
     const effectiveThink = overrideThinkMode ?? thinkMode;
+    const effectiveModel = activeModel;
 
     const aiMsgId = `m_${Date.now()}`;
     let finalAiMsg: ChatMessage | null = null;
@@ -637,6 +662,7 @@ export function ChatPanel({
     let finalCouncilNotes: CouncilNote[] = [];
     let finalFollowUps: string[] = [];
     let currentMood: AiMood = 'neutral';
+    let responseModelId: AmberfireModelId = effectiveModel;
 
     try {
       const res = await fetch('/api/ai/chat/stream', {
@@ -647,6 +673,7 @@ export function ChatPanel({
           message: trimmed,
           history: historySnapshot.map((m) => ({ role: m.role, text: m.text })),
           mode,
+          aiModel: effectiveModel,
           personaName: theme.name,
           userName,
           language: langOpt.aiLanguageName,
@@ -677,7 +704,7 @@ export function ChatPanel({
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'VENEX AI request failed.');
+        throw new Error(errData.error || 'Amberfire request failed.');
       }
 
       const reader = res.body?.getReader();
@@ -698,6 +725,7 @@ export function ChatPanel({
           role: 'model',
           text: fallback.reply,
           timestamp: formatLocalizedTime(new Date(), language),
+          modelId: (fallback.model as AmberfireModelId | undefined) || effectiveModel,
           sources: Array.isArray(fallback.sources) ? fallback.sources : [],
           ...(fbActions.length > 0 ? { atafActions: fbActions } : {}),
           ...(fbMood !== 'neutral' ? { mood: fbMood } : {}),
@@ -731,6 +759,7 @@ export function ChatPanel({
             role: 'model',
             text: accumulatedText,
             timestamp: bubbleTimestamp,
+            modelId: responseModelId,
             sources: finalSources,
             ...(finalAtafActions.length > 0 ? { atafActions: finalAtafActions } : {}),
             ...(currentMood !== 'neutral' ? { mood: currentMood } : {}),
@@ -765,6 +794,7 @@ export function ChatPanel({
               thought?: string;
               status?: string;
               done?: boolean;
+              model?: AmberfireModelId;
               mood?: AiMood;
               sources?: Array<{ title: string; uri: string }>;
               atafActions?: AtafActionRecord[];
@@ -776,6 +806,9 @@ export function ChatPanel({
 
             if (payload.error) {
               throw new Error(payload.error);
+            }
+            if (payload.model && t.models[payload.model]) {
+              responseModelId = payload.model;
             }
             if (payload.status) {
               setResearchStatus(payload.status);
@@ -806,6 +839,9 @@ export function ChatPanel({
             }
 
             if (payload.done) {
+              if (payload.model && t.models[payload.model]) {
+                responseModelId = payload.model;
+              }
               finalSources = Array.isArray(payload.sources) ? payload.sources : finalSources;
               if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
                 finalAtafActions = payload.atafActions;
@@ -890,7 +926,7 @@ export function ChatPanel({
         return;
       }
       persistSessionUpdate(targetChatId, [...historySnapshot, userMsg], userMsg.text);
-      setError(err instanceof Error ? err.message : 'Unable to reach VENEX AI.');
+      setError(err instanceof Error ? err.message : 'Unable to reach Amberfire.');
     } finally {
       abortControllerRef.current = null;
       setResearchStatus('');
@@ -921,6 +957,27 @@ export function ChatPanel({
       (imageAttachment
         ? t.chat.imageAttachedFallback
         : t.chat.fileAttachedFallback(attachment?.name || 'file'));
+
+    const nowMs = Date.now();
+    recentSendTimesRef.current = [
+      ...recentSendTimesRef.current.filter((ts) => nowMs - ts <= 20_000),
+      nowMs,
+    ];
+    const psdFinding = scanAtomicPsdSignals({
+      text: effectivePrompt,
+      area: 'chat',
+      mode,
+      recentTimestampsMs: recentSendTimesRef.current,
+    });
+    if (psdFinding) {
+      void onLogAtomicPsdSignal?.({
+        sourceArea: 'chat',
+        signalType: psdFinding.signalType,
+        severity: psdFinding.severity,
+        summary: psdFinding.summary,
+        evidence: psdFinding.evidence,
+      });
+    }
 
     const displayPrompt = attachment
       ? `${effectivePrompt}\n\n[Attached: ${attachment.name}]`
@@ -1001,6 +1058,20 @@ export function ChatPanel({
     if (!fact) return;
     addMemoryFact(fact);
     setRememberedIds((prev) => ({ ...prev, [msg.id]: true }));
+  };
+
+  const handleFlagMessage = (msg: ChatMessage) => {
+    if (flaggedMsgIds[msg.id]) return;
+    setFlaggedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+    void onLogAtomicPsdSignal?.({
+      sourceArea: 'chat',
+      signalType: 'user_flag',
+      severity: 'medium',
+      summary: 'User flagged an AI chat response via Atomic PSD for review.',
+      evidence: msg.text.replace(/\s+/g, ' ').trim().slice(0, 360),
+      manual: true,
+    });
+    setInfoNotice(t.atomicPsd.flaggedToast);
   };
 
   const handleEnhancePrompt = async () => {
@@ -1142,7 +1213,7 @@ export function ChatPanel({
       ? t.chat.childModeTitle(theme.name)
       : mode === 'work'
       ? t.chat.workModeTitle
-      : `VENEX AI · ${theme.name}`;
+      : `Amberfire · ${theme.name}`;
 
   const lastModelMsgIndex = (() => {
     for (let idx = messages.length - 1; idx >= 0; idx--) {
@@ -1188,6 +1259,9 @@ export function ChatPanel({
                   : mode === 'work'
                   ? t.chat.workSubtitle
                   : t.chat.adultSubtitle}
+                <span className="ml-1.5 font-semibold text-amber-500">
+                  · {t.models[activeModel].name}
+                </span>
                 {hasCustomBehavior && (
                   <span className="ml-1.5 font-medium text-blue-500">
                     · {activePresetLabel}
@@ -1235,6 +1309,30 @@ export function ChatPanel({
         <div className={`px-5 py-2.5 border-b ${theme.border} ${theme.bgSubtle} space-y-2`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
+              <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
+                {t.chat.modelLabel}
+              </span>
+              <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface}`}>
+                {availableModels.map((m) => {
+                  const active = activeModel === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setActiveModel(m.id)}
+                      title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
+                      className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        active
+                          ? `${theme.accentBg} text-white`
+                          : `${theme.textSecondary} hover:opacity-100`
+                      }`}
+                    >
+                      {t.models[m.id].name}
+                    </button>
+                  );
+                })}
+              </div>
+
               <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
                 {t.chat.thinkingLabel}
               </span>
@@ -1319,7 +1417,7 @@ export function ChatPanel({
                 onClick={() => setShowCanvas((v) => !v)}
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   showCanvas
-                    ? 'bg-blue-600 text-white border-blue-600'
+                    ? `${theme.accentBg} text-white border-transparent`
                     : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
                 }`}
               >
@@ -1332,7 +1430,7 @@ export function ChatPanel({
                 onClick={() => setWebSearchEnabled((v) => !v)}
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   webSearchEnabled
-                    ? 'bg-blue-600 text-white border-blue-600'
+                    ? `${theme.accentBg} text-white border-transparent`
                     : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
                 }`}
               >
@@ -1346,7 +1444,7 @@ export function ChatPanel({
               onClick={onOpenSettings}
               className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
             >
-              <Settings className="w-3.5 h-3.5 text-blue-500" />
+              <Settings className={`w-3.5 h-3.5 ${theme.accentText}`} />
               {t.nav.settings}
             </button>
           </div>
@@ -1354,7 +1452,7 @@ export function ChatPanel({
           {/* Focus Lens Selector */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={`text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1 mr-1 ${theme.textSecondary}`}>
-              <Compass className="w-3 h-3 text-blue-500" />
+              <Compass className={`w-3 h-3 ${theme.accentText}`} />
               {t.chat.focusLabel}
             </span>
             {FOCUS_OPTIONS.map((fOpt) => (
@@ -1387,7 +1485,7 @@ export function ChatPanel({
                   <button
                     type="button"
                     onClick={() => setBehavior(DEFAULT_APP_SETTINGS.behavior)}
-                    className="text-xs font-medium text-blue-500 hover:underline"
+                    className={`text-xs font-medium ${theme.accentText} hover:underline`}
                   >
                     {t.common.reset}
                   </button>
@@ -1735,8 +1833,8 @@ export function ChatPanel({
                               act.status === 'sent_live' || act.status === 'synced_read'
                                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
                                 : act.status === 'queued_handoff'
-                                ? 'border-blue-500/40 bg-blue-500/10 text-blue-400'
-                                : 'border-amber-500/40 bg-amber-500/10 text-amber-400';
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                                : 'border-rose-500/40 bg-rose-500/10 text-rose-400';
                             return (
                               <div
                                 key={act.id}
@@ -1744,7 +1842,7 @@ export function ChatPanel({
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2">
-                                    <Link2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                    <Link2 className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
                                     <span className="font-bold font-display">{act.appName}</span>
                                     <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusCls}`}>
                                       {statusLabel}
@@ -1808,7 +1906,7 @@ export function ChatPanel({
                                     onClick={onOpenConnectHub}
                                     className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
                                   >
-                                    <Link2 className="w-3 h-3 text-blue-500" />
+                                    <Link2 className={`w-3 h-3 ${theme.accentText}`} />
                                     {t.chat.atafConnect}
                                   </button>
                                 </div>
@@ -1830,7 +1928,7 @@ export function ChatPanel({
                                 href={src.uri}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="text-xs text-blue-500 hover:underline inline-flex items-center gap-1.5 truncate"
+                                className={`text-xs ${theme.accentText} hover:underline inline-flex items-center gap-1.5 truncate`}
                               >
                                 <span className="font-mono text-[10px] opacity-75 shrink-0">[{i + 1}]</span>
                                 <ExternalLink className="w-3 h-3 shrink-0" />
@@ -1846,6 +1944,11 @@ export function ChatPanel({
                           <span className="text-[11px] opacity-65 font-mono tabular-nums">
                             {msg.timestamp}
                           </span>
+                          {msg.role === 'model' && msg.modelId && t.models[msg.modelId] && (
+                            <span className="text-[11px] opacity-70 font-medium">
+                              {t.models[msg.modelId].name}
+                            </span>
+                          )}
                           {settings.expressionLevel !== 'minimal' &&
                             msg.role === 'model' &&
                             msg.mood &&
@@ -1868,7 +1971,7 @@ export function ChatPanel({
                               type="button"
                               onClick={() => void handleToggleSpeak(msg)}
                               className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
-                                speakingMsgId === msg.id ? 'text-blue-500 border-blue-500/50' : theme.textSecondary
+                                speakingMsgId === msg.id ? `${theme.accentText} border-amber-500/50` : theme.textSecondary
                               } hover:opacity-100 inline-flex items-center gap-1`}
                             >
                               <Volume2 className="w-3 h-3" />
@@ -1897,6 +2000,18 @@ export function ChatPanel({
                                 <Copy className="w-3 h-3" />
                               )}
                               {copiedMsgId === msg.id ? t.common.copied : t.common.copy}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleFlagMessage(msg)}
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                                flaggedMsgIds[msg.id] ? 'text-red-400 border-red-500/40' : theme.textSecondary
+                              } hover:opacity-100 inline-flex items-center gap-1`}
+                              title={t.atomicPsd.flagActionBtn}
+                            >
+                              <Flag className="w-3 h-3" />
+                              {flaggedMsgIds[msg.id] ? t.atomicPsd.badge : t.atomicPsd.flagActionBtn}
                             </button>
 
                             {idx === lastModelMsgIndex && !loading && (
@@ -2003,7 +2118,7 @@ export function ChatPanel({
                     onClick={() => applySlashCommand(opt.cmd)}
                     className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs ${theme.bgSubtle} hover:opacity-90`}
                   >
-                    <span className="font-mono font-bold text-blue-500">{opt.cmd}</span>
+                    <span className={`font-mono font-bold ${theme.accentText}`}>{opt.cmd}</span>
                     <span className={`text-[11px] truncate ${theme.textSecondary}`}>{opt.desc}</span>
                   </button>
                 ))}
@@ -2072,7 +2187,7 @@ export function ChatPanel({
                 disabled={enhancing}
                 onClick={() => void handleEnhancePrompt()}
                 title={t.chat.enhanceTooltip}
-                className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-blue-500 hover:opacity-100 disabled:opacity-50 shrink-0 transition-opacity`}
+                className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.accentText} hover:opacity-100 disabled:opacity-50 shrink-0 transition-opacity`}
               >
                 <Sparkles className="w-4 h-4" />
               </button>

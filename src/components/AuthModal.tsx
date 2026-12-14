@@ -13,8 +13,17 @@ import {
   getDefaultThemeForMode,
   getThemeById,
 } from '../themes';
-import { AccountMode, AppLanguage, ThemeDefinition, UserProfile } from '../types';
+import {
+  AccountMode,
+  AppLanguage,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
+  ThemeDefinition,
+  UserProfile,
+} from '../types';
 import { getTranslations } from '../i18n';
+import { evaluatePasswordStrength } from '../utils/atomicPsd';
 import { MascotAvatar } from './Branding';
 
 interface AuthModalProps {
@@ -26,6 +35,13 @@ interface AuthModalProps {
   language?: AppLanguage;
   onProfileChange: (next: UserProfile) => void;
   onAgeCheckPrompt: (isChild: boolean, birthDate: string) => void;
+  onLogAtomicPsdSignal?: (input: {
+    sourceArea: AtomicPsdSourceArea;
+    signalType: AtomicPsdSignalType;
+    severity: AtomicPsdSeverity;
+    summary: string;
+    evidence?: string;
+  }) => void;
 }
 
 export function AuthModal({
@@ -37,6 +53,7 @@ export function AuthModal({
   language = 'en',
   onProfileChange,
   onAgeCheckPrompt,
+  onLogAtomicPsdSignal,
 }: AuthModalProps) {
   const [authTab, setAuthTab] = useState<'google' | 'create' | 'signin'>('google');
   const [targetSlot, setTargetSlot] = useState<1 | 2>(1);
@@ -107,8 +124,8 @@ export function AuthModal({
     setShowEmailEnableGuide(false);
     try {
       const user = await signInWithGooglePopup();
-      const displayName = user.displayName || user.email?.split('@')[0] || 'VENEX User';
-      const email = user.email || 'google@venex.ai';
+      const displayName = user.displayName || user.email?.split('@')[0] || 'Amberfire User';
+      const email = user.email || 'google@amberfire.ai';
       applyAccountToSlot(effectiveSlot, displayName, email, birthDateInput);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t.auth.errGoogleFailed;
@@ -136,6 +153,16 @@ export function AuthModal({
     setShowEmailEnableGuide(false);
 
     try {
+      const strength = evaluatePasswordStrength(passwordInput, emailInput);
+      if (authTab === 'create' && strength.level === 'weak') {
+        onLogAtomicPsdSignal?.({
+          sourceArea: 'auth',
+          signalType: 'weak_password',
+          severity: 'low',
+          summary: 'Atomic PSD flagged a weak password attempt during sign-up.',
+          evidence: `Score ${strength.score}/100`,
+        });
+      }
       let user: User;
       if (authTab === 'create') {
         const displayName = nameInput.trim() || emailInput.split('@')[0];
@@ -144,7 +171,7 @@ export function AuthModal({
         user = await loginWithEmail(emailInput.trim(), passwordInput);
       }
       const resolvedName =
-        nameInput.trim() || user.displayName || user.email?.split('@')[0] || 'VENEX User';
+        nameInput.trim() || user.displayName || user.email?.split('@')[0] || 'Amberfire User';
       applyAccountToSlot(effectiveSlot, resolvedName, user.email || emailInput.trim(), birthDateInput);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t.auth.errAuthFailed;
@@ -158,6 +185,8 @@ export function AuthModal({
       setBusy(false);
     }
   };
+
+  const passwordStrength = evaluatePasswordStrength(passwordInput, emailInput);
 
   const handleAddLocalSecondAccount = (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,7 +225,7 @@ export function AuthModal({
 
         <div className="p-6 space-y-6">
           {!firebaseUser ? (
-            <div className="p-4 rounded-lg border border-blue-500/30 bg-blue-500/10 space-y-1.5">
+            <div className="p-4 rounded-lg border border-amber-500/30 bg-amber-500/10 space-y-1.5">
               <p className="text-sm font-semibold">{t.auth.guestActiveTitle}</p>
               <p className={`text-xs ${theme.textSecondary}`}>{t.auth.guestActiveDesc}</p>
             </div>
@@ -223,7 +252,7 @@ export function AuthModal({
                 {/* Slot 1 */}
                 <div
                   className={`p-3 rounded-lg border flex items-center justify-between gap-3 ${
-                    profile.activeSlot === 1 ? 'border-blue-500 ring-1 ring-blue-500/40' : theme.border
+                    profile.activeSlot === 1 ? 'border-amber-500 ring-1 ring-amber-500/40' : theme.border
                   } ${theme.bgSubtle}`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -255,7 +284,7 @@ export function AuthModal({
                       type="button"
                       onClick={() => setTargetSlot(1)}
                       className={`px-2 py-1.5 text-xs rounded-md border ${theme.border} ${
-                        targetSlot === 1 ? 'bg-blue-600 text-white border-blue-600' : theme.textSecondary
+                        targetSlot === 1 ? `${theme.accentBg} text-white border-transparent` : theme.textSecondary
                       }`}
                     >
                       {targetSlot === 1 ? t.auth.editingBtn : t.auth.replaceBtn}
@@ -266,7 +295,7 @@ export function AuthModal({
                 {/* Slot 2 */}
                 <div
                   className={`p-3 rounded-lg border flex items-center justify-between gap-3 ${
-                    profile.activeSlot === 2 ? 'border-blue-500 ring-1 ring-blue-500/40' : theme.border
+                    profile.activeSlot === 2 ? 'border-amber-500 ring-1 ring-amber-500/40' : theme.border
                   } ${theme.bgSubtle}`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -302,7 +331,7 @@ export function AuthModal({
                       type="button"
                       onClick={() => setTargetSlot(2)}
                       className={`px-2 py-1.5 text-xs rounded-md border ${theme.border} ${
-                        targetSlot === 2 ? 'bg-blue-600 text-white border-blue-600' : theme.textSecondary
+                        targetSlot === 2 ? `${theme.accentBg} text-white border-transparent` : theme.textSecondary
                       }`}
                     >
                       {targetSlot === 2 ? t.auth.addingBtn : t.auth.setBtn}
@@ -316,7 +345,7 @@ export function AuthModal({
           {/* Age Check Section */}
           <div className={`p-4 rounded-lg border ${theme.border} ${theme.bgSubtle} space-y-3`}>
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-blue-500 shrink-0" />
+              <ShieldCheck className={`w-4 h-4 ${theme.accentText} shrink-0`} />
               <span className="text-sm font-semibold">
                 {t.auth.ageCheck}
                 {firebaseUser ? ` ${t.auth.forSlot(effectiveSlot)}` : ''}
@@ -340,7 +369,7 @@ export function AuthModal({
                   onClick={() => handleAgeToggle('adult')}
                   className={`flex-1 py-2 px-3 rounded-lg border text-xs font-semibold transition-colors ${
                     ageChoice === 'adult'
-                      ? 'bg-blue-600 text-white border-blue-600'
+                      ? `${theme.accentBg} text-white border-transparent`
                       : `${theme.bgSurface} ${theme.border} ${theme.textSecondary}`
                   }`}
                 >
@@ -435,7 +464,7 @@ export function AuthModal({
                   type="button"
                   disabled={busy}
                   onClick={handleGoogleSignIn}
-                  className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
+                  className={`w-full py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2`}
                 >
                   <Check className="w-4 h-4" />
                   {busy
@@ -514,6 +543,73 @@ export function AuthModal({
                     />
                   </div>
                 </div>
+                {authTab === 'create' && (
+                  <div className={`p-3 rounded-lg border ${theme.border} ${theme.bgSubtle} space-y-2 text-xs`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold inline-flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
+                        {t.atomicPsd.passwordDrillTitle}
+                      </span>
+                      {passwordInput && (
+                        <span
+                          className={`font-bold ${
+                            passwordStrength.level === 'strong'
+                              ? 'text-emerald-400'
+                              : passwordStrength.level === 'fair'
+                              ? 'text-amber-400'
+                              : 'text-red-400'
+                          }`}
+                        >
+                          {t.atomicPsd.passwordStrengthLabel}{' '}
+                          {passwordStrength.level === 'strong'
+                            ? t.atomicPsd.passwordStrong
+                            : passwordStrength.level === 'fair'
+                            ? t.atomicPsd.passwordFair
+                            : t.atomicPsd.passwordWeak}
+                        </span>
+                      )}
+                    </div>
+                    <div className="h-1.5 rounded-full bg-black/25 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-200 ${
+                          passwordStrength.level === 'strong'
+                            ? 'bg-emerald-500'
+                            : passwordStrength.level === 'fair'
+                            ? 'bg-amber-500'
+                            : 'bg-red-500'
+                        }`}
+                        style={{ width: `${passwordInput ? Math.max(12, passwordStrength.score) : 0}%` }}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px]">
+                      <span className={passwordStrength.checks.minLength8 ? 'text-emerald-400' : theme.textSecondary}>
+                        • {t.atomicPsd.passwordChecks.minLength8}
+                      </span>
+                      <span
+                        className={
+                          passwordStrength.checks.hasUpper && passwordStrength.checks.hasLower
+                            ? 'text-emerald-400'
+                            : theme.textSecondary
+                        }
+                      >
+                        • {t.atomicPsd.passwordChecks.mixedCase}
+                      </span>
+                      <span
+                        className={
+                          passwordStrength.checks.hasNumber || passwordStrength.checks.hasSymbol
+                            ? 'text-emerald-400'
+                            : theme.textSecondary
+                        }
+                      >
+                        • {t.atomicPsd.passwordChecks.numberOrSymbol}
+                      </span>
+                      <span className={passwordStrength.checks.notCommon ? 'text-emerald-400' : 'text-red-400'}>
+                        • {t.atomicPsd.passwordChecks.notCommon}
+                      </span>
+                    </div>
+                    <p className={`text-[11px] ${theme.textSecondary}`}>{t.atomicPsd.emailVerifyNotice}</p>
+                  </div>
+                )}
                 <button
                   type="submit"
                   disabled={busy}

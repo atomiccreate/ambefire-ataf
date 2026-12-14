@@ -21,6 +21,10 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'atomicdev2103@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -111,7 +115,7 @@ service cloud.firestore {
             && data.keys().hasOnly(['id', 'ownerUid', 'gameType', 'level', 'result', 'movesCount', 'createdAt'])
             && isValidId(data.id) && data.id == gid
             && isValidId(data.ownerUid) && data.ownerUid == uid && data.ownerUid == request.auth.uid
-            && data.gameType in ['tictactoe', 'chess', 'connect4', 'battleship', 'checkers', 'reversi']
+            && data.gameType in ['tictactoe', 'chess', 'connect4', 'battleship', 'checkers', 'reversi', 'uno', 'mancala', 'duel21']
             && data.level in ['easy', 'medium', 'hard']
             && data.result in ['win', 'loss', 'draw']
             && data.movesCount is int && data.movesCount >= 0 && data.movesCount <= 500
@@ -374,6 +378,63 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/families/$(familyId))
           && get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid;
       }
+    }
+
+    // --- Atomic PSD Safety & Security Reports ---
+    match /securityReports/{reportId} {
+      function isValidSecurityReport(data, rid) {
+        return data.keys().hasAll([
+            'id', 'reporterUid', 'reporterName', 'sourceArea', 'signalType',
+            'severity', 'summary', 'evidence', 'status', 'adminNote', 'reviewedBy',
+            'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'reporterUid', 'reporterName', 'sourceArea', 'signalType',
+            'severity', 'summary', 'evidence', 'status', 'adminNote', 'reviewedBy',
+            'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.id) && data.id == rid
+          && isValidId(data.reporterUid)
+          && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80
+          && data.sourceArea in ['auth', 'chat', 'roast', 'work', 'connect', 'family', 'manual']
+          && data.signalType in [
+            'weak_password', 'unauthorized_access', 'rate_burst',
+            'unsafe_prompt', 'suspicious_link', 'child_safety', 'user_flag'
+          ]
+          && data.severity in ['low', 'medium', 'high']
+          && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300
+          && data.evidence is string && data.evidence.size() <= 600
+          && data.status in ['pending_review', 'reviewed_safe', 'confirmed_issue', 'dismissed']
+          && data.adminNote is string && data.adminNote.size() <= 400
+          && data.reviewedBy is string && data.reviewedBy.size() <= 160
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(reportId)
+        && (isAdmin() || resource.data.reporterUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.reporterUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(reportId)
+        && isValidSecurityReport(request.resource.data, reportId)
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.status == 'pending_review'
+        && request.resource.data.adminNote == ''
+        && request.resource.data.reviewedBy == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(reportId)
+        && isValidSecurityReport(request.resource.data, reportId)
+        && (resource.data.status == 'pending_review' || isAdmin())
+        && isAdmin()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.reporterUid == resource.data.reporterUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'adminNote', 'reviewedBy', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(reportId) && isAdmin();
     }
   }
 }

@@ -86,11 +86,11 @@
         },
         "gamesWon": {
           "type": "integer",
-          "description": "Total games won against VEXEL AI."
+          "description": "Total games won against Amberfire AI."
         },
         "gamesPlayed": {
           "type": "integer",
-          "description": "Total games played against VEXEL AI."
+          "description": "Total games played against Amberfire AI."
         },
         "roastsGenerated": {
           "type": "integer",
@@ -326,7 +326,7 @@
     },
     "GameMatch": {
       "title": "GameMatch",
-      "description": "Completed match record against VEXEL AI.",
+      "description": "Completed match record against Amberfire AI.",
       "type": "object",
       "properties": {
         "id": {
@@ -343,7 +343,7 @@
         },
         "gameType": {
           "type": "string",
-          "enum": ["tictactoe", "chess", "connect4", "battleship", "checkers", "reversi"]
+          "enum": ["tictactoe", "chess", "connect4", "battleship", "checkers", "reversi", "uno", "mancala", "duel21"]
         },
         "level": {
           "type": "string",
@@ -525,7 +525,7 @@
     },
     "AppAction": {
       "title": "AppAction",
-      "description": "Cross-site ATAF command or message action triggered from VEXEL AI.",
+      "description": "Cross-site ATAF command or message action triggered from Amberfire AI.",
       "type": "object",
       "properties": {
         "id": {
@@ -593,6 +593,94 @@
         "summary",
         "createdAt"
       ]
+    },
+    "SecurityReport": {
+      "title": "SecurityReport",
+      "description": "Atomic PSD safety and security signal report queued in Firestore for admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sourceArea": {
+          "type": "string",
+          "enum": ["auth", "chat", "roast", "work", "connect", "family", "manual"]
+        },
+        "signalType": {
+          "type": "string",
+          "enum": [
+            "weak_password",
+            "unauthorized_access",
+            "rate_burst",
+            "unsafe_prompt",
+            "suspicious_link",
+            "child_safety",
+            "user_flag"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_review", "reviewed_safe", "confirmed_issue", "dismissed"]
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "reporterUid",
+        "reporterName",
+        "sourceArea",
+        "signalType",
+        "severity",
+        "summary",
+        "evidence",
+        "status",
+        "adminNote",
+        "reviewedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -631,6 +719,10 @@
     "/users/{userId}/appActions/{actionId}": {
       "schema": { "$ref": "#/entities/AppAction" },
       "description": "User-owned history of cross-site ATAF actions and messages."
+    },
+    "/securityReports/{reportId}": {
+      "schema": { "$ref": "#/entities/SecurityReport" },
+      "description": "Atomic PSD safety and security signal reports submitted for admin review."
     }
   }
 }

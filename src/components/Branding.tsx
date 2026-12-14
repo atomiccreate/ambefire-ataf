@@ -131,23 +131,42 @@ export function VenexThunderboltLogo({
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         className={className}
-        aria-label="VENEX AI Thunderbolt Logo"
+        aria-label="Amberfire Logo"
       >
-        <rect width="48" height="48" rx="12" fill="#0B1120" />
-        <rect x="1.5" y="1.5" width="45" height="45" rx="10.5" stroke="#1E293B" strokeWidth="1.5" />
-        {/* Left Red Thunderbolt Half */}
-        <path d="M26 7L12 26H22L19 41L27 25H18L26 7Z" fill="#EF4444" />
-        {/* Right Electric Blue Thunderbolt Half */}
-        <path d="M27.5 7L19.5 23.5H28L19 41L36 21.5H25.5L27.5 7Z" fill="#3B82F6" />
+        <rect width="48" height="48" rx="12" fill="#140908" />
+        <rect x="1.5" y="1.5" width="45" height="45" rx="10.5" stroke="#6B1D1A" strokeWidth="1.5" />
+        <circle cx="24" cy="24" r="15" fill="#EF4444" fillOpacity="0.18" />
+        {/* Primary red lightning bolt */}
+        <path
+          d="M27.8 6 L13.2 25.8 H23.2 L19.5 42 L35.2 21.4 H24.8 Z"
+          fill="#EF4444"
+          stroke="#991B1B"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+        />
+        {/* Electric crimson inner glow */}
+        <path
+          d="M26.1 10.8 L16.8 24 H24 L21.4 35.6 L31.5 22.8 H23.6 Z"
+          fill="#F87171"
+          fillOpacity="0.7"
+        />
+        {/* Hot scarlet-white lightning core */}
+        <path
+          d="M25.2 13.8 L19.5 22.6 H24.2 L22.4 30.4 L28.4 23.1 H23.4 Z"
+          fill="#FEE2E2"
+          fillOpacity="0.85"
+        />
       </svg>
       {mood !== 'neutral' && (
-        <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#0B1120]">
+        <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#140D0A]">
           <ExpressionFaceIcon mood={mood} className="w-4 h-4" />
         </span>
       )}
     </div>
   );
 }
+
+export const AmberfireLogo = VenexThunderboltLogo;
 
 export function AtafBrandMark({ size = 'sm' }: { size?: 'sm' | 'md' }) {
   const textClass = size === 'md' ? 'text-base tracking-tight' : 'text-xs tracking-tight';

@@ -96,7 +96,7 @@ export function LiveCanvasPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(title || 'venex-canvas').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
+    a.download = `${(title || 'amberfire-canvas').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };

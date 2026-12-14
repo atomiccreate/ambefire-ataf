@@ -35,6 +35,12 @@ import {
   deleteConnectedAppFromFirestore,
   loadAppActions,
   saveAppActionToFirestore,
+  ATOMIC_PSD_ADMIN_EMAIL,
+  isAtomicPsdAdmin,
+  createAtomicPsdReport,
+  loadUserAtomicPsdReports,
+  loadAllAtomicPsdReportsAdmin,
+  reviewAtomicPsdReportAdmin,
 } from './firebase';
 import {
   calculateAge,
@@ -49,6 +55,11 @@ import {
   AppSection,
   AppSettings,
   AtafActionRecord,
+  AtomicPsdReport,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
+  AtomicPsdStatus,
   ConnectedAtafApp,
   FamilyGroup,
   FamilyMember,
@@ -57,6 +68,10 @@ import {
   ThemeDefinition,
   UserProfile,
 } from './types';
+import {
+  loadLocalAtomicPsdReports,
+  saveLocalAtomicPsdReports,
+} from './utils/atomicPsd';
 import { loadAppSettings, saveAppSettings } from './settings';
 import {
   getDefaultAtafApps,
@@ -84,7 +99,7 @@ const LOCAL_ROASTS_KEY = 'vexel_ai_roasts_v1';
 const LOCAL_GAMES_KEY = 'vexel_ai_games_v1';
 const LOCAL_LANG_KEY = 'vexel_ai_language_v1';
 const LAST_ACTIVITY_STORAGE_KEY = 'venex_last_activity_ms_v1';
-const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
 
 const GUEST_LOCKED_SECTIONS: ReadonlyArray<AppSection> = [
   'code',
@@ -101,7 +116,7 @@ function createGuestProfile(): UserProfile {
     email: '',
     birthDate: getDefaultBirthDateForAge(22),
     accountMode: 'adult',
-    themeId: 'obsidian-volt',
+    themeId: 'amberfire',
     familyId: '',
     graduatedToAdult: true,
     linkedAccountName: '',
@@ -129,7 +144,7 @@ export default function App() {
           return {
             ...createGuestProfile(),
             accountMode: parsed.accountMode === 'child' ? 'child' : 'adult',
-            themeId: parsed.themeId || 'obsidian-volt',
+            themeId: parsed.themeId || 'amberfire',
           };
         }
       }
@@ -197,6 +212,10 @@ export default function App() {
   const [appActions, setAppActions] = useState<AtafActionRecord[]>(() =>
     loadLocalAppActions(storageKey)
   );
+  const [securityReports, setSecurityReports] = useState<AtomicPsdReport[]>(() =>
+    loadLocalAtomicPsdReports(storageKey)
+  );
+  const lastPsdSignalAtRef = useRef<Record<string, number>>({});
   const [pendingAtafPrompt, setPendingAtafPrompt] = useState<{ id: number; prompt: string } | null>(
     null
   );
@@ -278,6 +297,7 @@ export default function App() {
     setSettings(loadAppSettings(storageKey));
     setConnectedApps(loadLocalConnectedApps(storageKey));
     setAppActions(loadLocalAppActions(storageKey));
+    setSecurityReports(loadLocalAtomicPsdReports(storageKey));
   }, [storageKey]);
 
   const handleUpdateSettings = useCallback(
@@ -305,6 +325,11 @@ export default function App() {
     }
     setClearCodeNonce((n) => n + 1);
   }, []);
+
+  useEffect(() => {
+    setConnectedApps(loadLocalConnectedApps(storageKey));
+    setAppActions(loadLocalAppActions(storageKey));
+  }, [storageKey]);
 
   useEffect(() => {
     try {
@@ -354,6 +379,8 @@ export default function App() {
             ? prev
             : createGuestProfile()
         );
+        setConnectedApps(loadLocalConnectedApps('guest'));
+        setAppActions(loadLocalAppActions('guest'));
         setSection((prev) => (GUEST_LOCKED_SECTIONS.includes(prev) ? 'chat' : prev));
         return;
       }
@@ -371,12 +398,12 @@ export default function App() {
             const upgraded: UserProfile = {
               ...existing,
               accountMode: 'adult',
-              themeId: 'obsidian-volt',
+              themeId: 'amberfire',
               graduatedToAdult: true,
             };
             await saveUserProfileUpdates(user.uid, {
               accountMode: 'adult',
-              themeId: 'obsidian-volt',
+              themeId: 'amberfire',
               graduatedToAdult: true,
             });
             setProfile(upgraded);
@@ -388,19 +415,23 @@ export default function App() {
           const fresh: UserProfile = {
             ...createGuestProfile(),
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'VENEX User',
-            email: user.email || 'user@venex.ai',
+            displayName: user.displayName || user.email?.split('@')[0] || 'Amberfire User',
+            email: user.email || 'user@amberfire.ai',
           };
           await createUserProfile(fresh);
           setProfile(fresh);
         }
 
-        const [roasts, matches, families, cloudApps, cloudActions] = await Promise.all([
+        const isAdminUser = isAtomicPsdAdmin(user);
+        const [roasts, matches, families, cloudApps, cloudActions, cloudReports] = await Promise.all([
           loadSavedRoasts(user.uid),
           loadGameMatches(user.uid),
           loadParentFamilies(user.uid),
           loadConnectedApps(user.uid),
           loadAppActions(user.uid),
+          isAdminUser
+            ? loadAllAtomicPsdReportsAdmin()
+            : loadUserAtomicPsdReports(user.uid),
         ]);
         if (roasts.length > 0) setSavedRoasts(roasts);
         if (matches.length > 0) setRecentMatches(matches);
@@ -414,7 +445,13 @@ export default function App() {
         const cloudById = new Map(cloudApps.map((c) => [c.id, c]));
         const appsNeedingSync = mergedApps.filter((app) => {
           const cloudRec = cloudById.get(app.id);
-          return !cloudRec || cloudRec.bridgeUrl !== app.bridgeUrl;
+          return (
+            !cloudRec ||
+            cloudRec.bridgeUrl !== app.bridgeUrl ||
+            cloudRec.userHandle !== app.userHandle ||
+            (cloudRec.statsText || '') !== app.statsText ||
+            (cloudRec.contacts || []).join(',') !== app.contacts.join(',')
+          );
         });
         if (appsNeedingSync.length > 0) {
           void Promise.allSettled(
@@ -427,6 +464,10 @@ export default function App() {
           setAppActions(cloudActions);
           saveLocalAppActions(user.uid, cloudActions);
         }
+        if (cloudReports.length > 0) {
+          setSecurityReports(cloudReports);
+          saveLocalAtomicPsdReports(user.uid, cloudReports);
+        }
       } catch (err) {
         console.error('Bootstrap error:', err);
       }
@@ -434,7 +475,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Auto sign-out after 1 hour of inactivity while signed in
+  // Auto sign-out after 15 minutes of inactivity while signed in
   useEffect(() => {
     const uid = firebaseUser?.uid ?? null;
     if (!uid) {
@@ -447,15 +488,18 @@ export default function App() {
     idleSigningOutRef.current = false;
 
     const now = Date.now();
-    const isFreshSignIn = prevSignedInUidRef.current !== uid;
+    const isAccountSwitch =
+      prevSignedInUidRef.current !== null && prevSignedInUidRef.current !== uid;
     prevSignedInUidRef.current = uid;
 
     let initialActivityMs = now;
-    if (!isFreshSignIn) {
+    if (!isAccountSwitch) {
       try {
         const stored = Number(window.sessionStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) || '0');
         if (Number.isFinite(stored) && stored > 0) {
           initialActivityMs = stored;
+        } else {
+          window.sessionStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(now));
         }
       } catch {
         // ignore storage errors
@@ -538,7 +582,7 @@ export default function App() {
     }
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    const intervalId = window.setInterval(checkIdleExpiry, 30_000);
+    const intervalId = window.setInterval(checkIdleExpiry, 15_000);
 
     return () => {
       if (idleTimer !== null) {
@@ -574,6 +618,71 @@ export default function App() {
     [firebaseUser]
   );
 
+  const handleLogAtomicPsdSignal = useCallback(
+    async (input: {
+      sourceArea: AtomicPsdSourceArea;
+      signalType: AtomicPsdSignalType;
+      severity: AtomicPsdSeverity;
+      summary: string;
+      evidence?: string;
+      manual?: boolean;
+    }): Promise<void> => {
+      if (!input.manual) {
+        const dedupeKey = `${input.sourceArea}:${input.signalType}`;
+        const lastMs = lastPsdSignalAtRef.current[dedupeKey] || 0;
+        if (Date.now() - lastMs < 30_000) return;
+        lastPsdSignalAtRef.current[dedupeKey] = Date.now();
+      }
+      const reporterUid = firebaseUser?.emailVerified ? firebaseUser.uid : storageKey;
+      const reporterName = isSignedIn ? activeState.name : t.app.guest;
+      const saved = await createAtomicPsdReport(reporterUid, reporterName, {
+        sourceArea: input.sourceArea,
+        signalType: input.signalType,
+        severity: input.severity,
+        summary: input.summary,
+        evidence: input.evidence,
+      });
+      setSecurityReports((prev) => {
+        const next = [saved, ...prev.filter((r) => r.id !== saved.id)].slice(0, 30);
+        saveLocalAtomicPsdReports(storageKey, next);
+        return next;
+      });
+    },
+    [firebaseUser, storageKey, isSignedIn, activeState.name, t.app.guest]
+  );
+
+  const handleRefreshSecurityReports = useCallback(async () => {
+    if (!firebaseUser?.emailVerified) return;
+    const loaded = isAtomicPsdAdmin(firebaseUser)
+      ? await loadAllAtomicPsdReportsAdmin()
+      : await loadUserAtomicPsdReports(firebaseUser.uid);
+    setSecurityReports(loaded);
+    saveLocalAtomicPsdReports(storageKey, loaded);
+  }, [firebaseUser, storageKey]);
+
+  const handleReviewSecurityReport = useCallback(
+    async (reportId: string, status: AtomicPsdStatus, adminNote: string) => {
+      await reviewAtomicPsdReportAdmin(reportId, status, adminNote);
+      const reviewerEmail = firebaseUser?.email || ATOMIC_PSD_ADMIN_EMAIL;
+      setSecurityReports((prev) => {
+        const next = prev.map((rep) =>
+          rep.id === reportId
+            ? {
+                ...rep,
+                status,
+                adminNote,
+                reviewedBy: reviewerEmail,
+                updatedAtMs: Date.now(),
+              }
+            : rep
+        );
+        saveLocalAtomicPsdReports(storageKey, next);
+        return next;
+      });
+    },
+    [firebaseUser?.email, storageKey]
+  );
+
   const handleModeSwitch = async (targetMode: AccountMode) => {
     if (!isSignedIn && targetMode === 'work') {
       setAuthModalOpen(true);
@@ -581,14 +690,35 @@ export default function App() {
     }
     if (activeChildMember?.forceChildMode && targetMode !== 'child') {
       setChildPromptBanner(true);
+      void handleLogAtomicPsdSignal({
+        sourceArea: 'family',
+        signalType: 'unauthorized_access',
+        severity: 'medium',
+        summary: 'Blocked mode change under parent-locked Child Mode.',
+        evidence: `Attempted mode=${targetMode}`,
+      });
       return;
     }
     if (targetMode === 'work' && activeChildMember?.workModeBlocked) {
       setChildPromptBanner(true);
+      void handleLogAtomicPsdSignal({
+        sourceArea: 'work',
+        signalType: 'unauthorized_access',
+        severity: 'medium',
+        summary: 'Blocked Work Mode access on restricted family profile.',
+        evidence: `Member=${activeChildMember.displayName}`,
+      });
       return;
     }
     if (!activeState.isAdult && targetMode !== 'child') {
       setChildPromptBanner(true);
+      void handleLogAtomicPsdSignal({
+        sourceArea: 'family',
+        signalType: 'child_safety',
+        severity: 'low',
+        summary: 'Under-18 account blocked from switching out of Child Mode.',
+        evidence: `Age=${activeState.age}, requested=${targetMode}`,
+      });
       return;
     }
 
@@ -601,7 +731,7 @@ export default function App() {
         ? 'executive-slate'
         : activeTheme.category === 'adult'
         ? activeTheme.id
-        : 'obsidian-volt';
+        : 'amberfire';
 
     if (activeChildMember) {
       const memberDbMode: 'child' | 'adult' = targetMode === 'child' ? 'child' : 'adult';
@@ -694,7 +824,7 @@ export default function App() {
         await updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
           birthDate: eighteenBirthDate,
           mode: 'adult',
-          themeId: 'obsidian-volt',
+          themeId: 'amberfire',
           forceChildMode: false,
           graduatedAt18: true,
         });
@@ -706,7 +836,7 @@ export default function App() {
                   ...m,
                   birthDate: eighteenBirthDate,
                   mode: 'adult',
-                  themeId: 'obsidian-volt',
+                  themeId: 'amberfire',
                   forceChildMode: false,
                   graduatedAt18: true,
                 }
@@ -723,14 +853,14 @@ export default function App() {
         ...profile,
         linkedAccountBirthDate: eighteenBirthDate,
         linkedAccountMode: 'adult',
-        linkedAccountThemeId: 'obsidian-volt',
+        linkedAccountThemeId: 'amberfire',
       });
     } else {
       await updateProfileBoth({
         ...profile,
         birthDate: eighteenBirthDate,
         accountMode: 'adult',
-        themeId: 'obsidian-volt',
+        themeId: 'amberfire',
         graduatedToAdult: true,
       });
     }
@@ -914,12 +1044,15 @@ export default function App() {
     setSection('chat');
   };
 
+  const hideWorkNav =
+    activeState.mode === 'child' || Boolean(activeChildMember?.workModeBlocked);
+
   const navItems: Array<{ id: AppSection; label: string }> = [
     { id: 'chat', label: t.nav.chat },
     { id: 'code', label: t.nav.code },
     { id: 'roasts', label: t.nav.roasts },
     { id: 'games', label: t.nav.games },
-    { id: 'work', label: t.nav.work },
+    ...(!hideWorkNav ? [{ id: 'work' as AppSection, label: t.nav.work }] : []),
     { id: 'connect', label: t.nav.connect },
     { id: 'family', label: t.nav.family },
   ];
@@ -937,7 +1070,7 @@ export default function App() {
           >
             <VenexThunderboltLogo className="w-8 h-8 shrink-0" />
             <span className="text-lg font-extrabold font-display tracking-tight whitespace-nowrap shrink-0">
-              VENEX AI
+              Amberfire
             </span>
           </button>
 
@@ -962,7 +1095,7 @@ export default function App() {
                   }}
                   className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                     section === item.id
-                      ? 'border-blue-500 font-semibold'
+                      ? 'border-amber-500 font-semibold'
                       : `border-transparent ${activeTheme.textSecondary} hover:opacity-100`
                   }`}
                 >
@@ -981,7 +1114,7 @@ export default function App() {
               className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textPrimary} hover:opacity-90 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
               title={t.app.settingsTooltip}
             >
-              <Settings className="w-3.5 h-3.5 text-blue-500" />
+              <Settings className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
               <span>{t.nav.settings}</span>
             </button>
             <button
@@ -1008,7 +1141,7 @@ export default function App() {
               type="button"
               onClick={() => setSection(item.id)}
               className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 inline-flex items-center gap-1 ${
-                section === item.id ? 'border-blue-500' : `border-transparent ${activeTheme.textSecondary}`
+                section === item.id ? 'border-amber-500' : `border-transparent ${activeTheme.textSecondary}`
               }`}
             >
               {item.label}
@@ -1036,7 +1169,7 @@ export default function App() {
                   setIdleSignedOutNotice(false);
                   setAuthModalOpen(true);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold whitespace-nowrap"
+                className={`px-3 py-1.5 rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white font-semibold whitespace-nowrap`}
               >
                 {t.app.signBackIn}
               </button>
@@ -1057,7 +1190,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold whitespace-nowrap"
+              className={`px-3 py-1.5 rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white font-semibold whitespace-nowrap`}
             >
               {t.app.openAccounts}
             </button>
@@ -1099,9 +1232,9 @@ export default function App() {
         )}
 
         {graduationNotice && (
-          <div className={`rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+          <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
             <div className="flex items-center gap-2 font-medium">
-              <Sparkles className="w-4 h-4 text-blue-500 shrink-0" />
+              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
               <span>
                 {graduationNotice.type === 'auto'
                   ? t.app.turn18Auto
@@ -1153,6 +1286,9 @@ export default function App() {
                 {isSignedIn
                   ? `${activeTheme.name} · ${t.modes[activeState.mode].toUpperCase()} ${t.nav.mode} · ${t.nav.age} ${activeState.age}`
                   : `${activeTheme.name} · ${t.app.guestChatStatus}`}
+              </p>
+              <p className={`text-[11px] truncate opacity-80 ${activeTheme.textSecondary}`}>
+                {t.app.modeSummary[activeState.mode]}
               </p>
             </div>
           </div>
@@ -1261,6 +1397,7 @@ export default function App() {
             onOpenSettings={() => setSettingsOpen(true)}
             clearChatsNonce={clearChatsNonce}
             onLogActivityMinutes={handleLogMinutes}
+            onLogAtomicPsdSignal={handleLogAtomicPsdSignal}
           />
         )}
 
@@ -1281,6 +1418,7 @@ export default function App() {
             theme={activeTheme}
             userName={activeState.name}
             language={language}
+            defaultModel={settings.defaultModel}
             defaultThinkMode={settings.defaultThinkMode}
             behavior={settings.behavior}
             completionDing={settings.completionDing}
@@ -1319,6 +1457,7 @@ export default function App() {
             theme={activeTheme}
             userName={activeState.name}
             language={language}
+            defaultModel={settings.defaultModel}
             defaultThinkMode={settings.defaultThinkMode}
             behavior={settings.behavior}
             completionDing={settings.completionDing}
@@ -1342,6 +1481,13 @@ export default function App() {
             onPreviewChildProfile={(member) => setPreviewChildId(member.memberId)}
             onSimulateTurn18={handleSimulateTurn18}
             onOpenAuth={() => setAuthModalOpen(true)}
+            isAtomicPsdAdmin={isAtomicPsdAdmin(firebaseUser)}
+            securityReports={securityReports}
+            onSubmitSecurityReport={(input) =>
+              handleLogAtomicPsdSignal({ ...input, manual: true })
+            }
+            onReviewSecurityReport={handleReviewSecurityReport}
+            onRefreshSecurityReports={handleRefreshSecurityReports}
           />
         )}
 
@@ -1355,6 +1501,7 @@ export default function App() {
             onSaveApp={handleSaveAtafApp}
             onDeleteApp={handleDeleteAtafApp}
             onRunPrompt={handleRunAtafPrompt}
+            onRecordAction={(act) => handleRecordAtafActions([act])}
           />
         )}
 
@@ -1376,7 +1523,7 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2">
               <VenexThunderboltLogo className="w-5 h-5" />
-              <span className="font-semibold">VENEX AI</span>
+              <span className="font-semibold">Amberfire</span>
               <span className={activeTheme.textSecondary}>{t.app.by}</span>
               <AtafBrandMark size="md" />
               <span className={activeTheme.textSecondary}>{t.app.atafFullName}</span>
@@ -1401,7 +1548,7 @@ export default function App() {
                 href="https://chatterchap.netlify.app"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
+                className={`${activeTheme.accentText} hover:underline`}
               >
                 chatterchap.netlify.app
               </a>
@@ -1410,7 +1557,7 @@ export default function App() {
                 href="https://v0-janisland.vercel.app"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
+                className={`${activeTheme.accentText} hover:underline`}
               >
                 v0-janisland.vercel.app
               </a>
@@ -1419,7 +1566,7 @@ export default function App() {
                 href="https://atomic-typing.vercel.app"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
+                className={`${activeTheme.accentText} hover:underline`}
               >
                 atomic-typing.vercel.app
               </a>
@@ -1430,7 +1577,7 @@ export default function App() {
                 href="https://www.youtube.com/@ACAFAtomic1"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
+                className={`${activeTheme.accentText} hover:underline`}
               >
                 @ACAFAtomic1
               </a>
@@ -1439,7 +1586,7 @@ export default function App() {
                 href="https://www.youtube.com/@ATAFAtomicTech"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
+                className={`${activeTheme.accentText} hover:underline`}
               >
                 @ATAFAtomicTech
               </a>
@@ -1461,6 +1608,7 @@ export default function App() {
             setChildPromptBanner(true);
           }
         }}
+        onLogAtomicPsdSignal={(input) => void handleLogAtomicPsdSignal(input)}
       />
 
       <SettingsModal

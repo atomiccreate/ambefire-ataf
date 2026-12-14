@@ -35,6 +35,11 @@ import firebaseConfig from '../firebase-applet-config.json';
 import {
   AccountMode,
   AtafActionRecord,
+  AtomicPsdReport,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
+  AtomicPsdStatus,
   ChatMessage,
   ChatSession,
   ConnectedAtafApp,
@@ -149,9 +154,18 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+function markFreshSessionActivity(): void {
+  try {
+    window.sessionStorage.setItem('venex_last_activity_ms_v1', String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function signInWithGooglePopup(): Promise<User> {
   await setPersistence(auth, browserSessionPersistence);
   const result = await signInWithPopup(auth, googleProvider);
+  markFreshSessionActivity();
   return result.user;
 }
 
@@ -168,12 +182,14 @@ export async function registerWithEmail(
   } catch {
     // Non-fatal if verification email dispatch fails
   }
+  markFreshSessionActivity();
   return cred.user;
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<User> {
   await setPersistence(auth, browserSessionPersistence);
   const cred = await signInWithEmailAndPassword(auth, email, password);
+  markFreshSessionActivity();
   return cred.user;
 }
 
@@ -194,10 +210,10 @@ export function sanitizeUserProfilePayload(profile: UserProfile): UserProfile {
   return {
     uid: sanitizeId(profile.uid),
     displayName: (profile.displayName || 'Player').trim().slice(0, 80),
-    email: (profile.email || 'user@venex.local').trim().slice(0, 160),
+    email: (profile.email || 'user@amberfire.local').trim().slice(0, 160),
     birthDate: /^\d{4}-\d{2}-\d{2}$/.test(profile.birthDate) ? profile.birthDate : '2000-01-01',
     accountMode: profile.accountMode,
-    themeId: profile.themeId.replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'obsidian-volt',
+    themeId: profile.themeId.replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'amberfire',
     familyId: profile.familyId ? sanitizeId(profile.familyId) : '',
     graduatedToAdult: Boolean(profile.graduatedToAdult),
     linkedAccountName: (profile.linkedAccountName || '').trim().slice(0, 80),
@@ -745,6 +761,7 @@ export async function deleteConnectedAppFromFirestore(uid: string, appId: string
 export async function loadAppActions(uid: string): Promise<AtafActionRecord[]> {
   if (!auth.currentUser?.emailVerified) return [];
   const path = `users/${uid}/appActions`;
+  const cleanLeenaWord = (val: string) => String(val || '').replace(/\b@?leena\b/gi, 'ATAF');
   try {
     const q = query(collection(db, 'users', uid, 'appActions'), where('ownerUid', '==', uid), limit(30));
     const snap = await getDocs(q);
@@ -756,11 +773,15 @@ export async function loadAppActions(uid: string): Promise<AtafActionRecord[]> {
           appId: data.appId,
           appName: data.appName,
           actionType: data.actionType,
-          recipient: data.recipient || '',
-          payload: data.payload || '',
+          sender: data.sender ? cleanLeenaWord(data.sender) : data.sender,
+          recipient: cleanLeenaWord(data.recipient || ''),
+          payload: cleanLeenaWord(data.payload || ''),
           status: data.status,
-          launchUrl: data.launchUrl || '',
-          summary: data.summary || '',
+          launchUrl: (data.launchUrl || '').replace(
+            /([?&](?:to|recipient|username)=)(?:%40|@)?leena\b/gi,
+            '$1ATAF'
+          ),
+          summary: cleanLeenaWord(data.summary || ''),
           createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
         };
       })
@@ -793,3 +814,159 @@ export async function saveAppActionToFirestore(uid: string, action: AtafActionRe
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
+
+// --- Atomic PSD Safety & Security Reports ---
+
+export const ATOMIC_PSD_ADMIN_EMAIL = 'atomicdev2103@gmail.com';
+
+export function isAtomicPsdAdmin(user: User | null): boolean {
+  return Boolean(
+    user?.emailVerified && user.email?.trim().toLowerCase() === ATOMIC_PSD_ADMIN_EMAIL
+  );
+}
+
+export async function createAtomicPsdReport(
+  uid: string,
+  reporterName: string,
+  input: {
+    sourceArea: AtomicPsdSourceArea;
+    signalType: AtomicPsdSignalType;
+    severity: AtomicPsdSeverity;
+    summary: string;
+    evidence?: string;
+  }
+): Promise<AtomicPsdReport> {
+  const reportId = `psd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const safeUid = sanitizeId(uid || 'guest');
+  const safeName = (reporterName || 'User').trim().slice(0, 80) || 'User';
+  const rawSummary = (input.summary || '').trim();
+  const safeSummary = (rawSummary.length >= 3 ? rawSummary : 'Atomic PSD safety signal logged').slice(
+    0,
+    300
+  );
+  const safeEvidence = (input.evidence || '').trim().slice(0, 600);
+  const nowMs = Date.now();
+
+  const localRecord: AtomicPsdReport = {
+    id: reportId,
+    reporterUid: safeUid,
+    reporterName: safeName,
+    sourceArea: input.sourceArea,
+    signalType: input.signalType,
+    severity: input.severity,
+    summary: safeSummary,
+    evidence: safeEvidence,
+    status: 'pending_review',
+    adminNote: '',
+    reviewedBy: '',
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  };
+
+  if (!auth.currentUser?.emailVerified) {
+    return localRecord;
+  }
+
+  const path = `securityReports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'securityReports', reportId), {
+      id: reportId,
+      reporterUid: auth.currentUser.uid,
+      reporterName: safeName,
+      sourceArea: input.sourceArea,
+      signalType: input.signalType,
+      severity: input.severity,
+      summary: safeSummary,
+      evidence: safeEvidence,
+      status: 'pending_review',
+      adminNote: '',
+      reviewedBy: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...localRecord,
+      reporterUid: auth.currentUser.uid,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapSecurityReportDoc(
+  docId: string,
+  data: Record<string, unknown>
+): AtomicPsdReport {
+  const createdAt = data.createdAt as { toMillis?: () => number } | undefined;
+  const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+  return {
+    id: (typeof data.id === 'string' && data.id) || docId,
+    reporterUid: typeof data.reporterUid === 'string' ? data.reporterUid : '',
+    reporterName: typeof data.reporterName === 'string' ? data.reporterName : 'User',
+    sourceArea: (data.sourceArea as AtomicPsdSourceArea) || 'manual',
+    signalType: (data.signalType as AtomicPsdSignalType) || 'user_flag',
+    severity: (data.severity as AtomicPsdSeverity) || 'low',
+    summary: typeof data.summary === 'string' ? data.summary : '',
+    evidence: typeof data.evidence === 'string' ? data.evidence : '',
+    status: (data.status as AtomicPsdStatus) || 'pending_review',
+    adminNote: typeof data.adminNote === 'string' ? data.adminNote : '',
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : '',
+    createdAtMs: createdAt?.toMillis?.() ?? Date.now(),
+    updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+  };
+}
+
+export async function loadUserAtomicPsdReports(uid: string): Promise<AtomicPsdReport[]> {
+  if (!auth.currentUser?.emailVerified) return [];
+  const path = 'securityReports';
+  try {
+    const q = query(
+      collection(db, path),
+      where('reporterUid', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapSecurityReportDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function loadAllAtomicPsdReportsAdmin(): Promise<AtomicPsdReport[]> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) return [];
+  const path = 'securityReports';
+  try {
+    const q = query(collection(db, path), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapSecurityReportDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function reviewAtomicPsdReportAdmin(
+  reportId: string,
+  status: AtomicPsdStatus,
+  adminNote: string
+): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    throw new Error('Admin verification required to review Atomic PSD reports.');
+  }
+  const safeId = sanitizeId(reportId);
+  const path = `securityReports/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'securityReports', safeId), {
+      status,
+      adminNote: (adminNote || '').trim().slice(0, 400),
+      reviewedBy: (auth.currentUser?.email || ATOMIC_PSD_ADMIN_EMAIL).slice(0, 160),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

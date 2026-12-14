@@ -441,7 +441,7 @@ export function BattleshipGame({
         const sName = shipLabel(hitShip.id, hitShip.name);
         logMsg = bt.youFiredSunk(label, sName);
         onPlayTone(740, 0.18, 'triangle');
-        onBanterEvent(`Player sunk VENEX's ${hitShip.name} at ${label}!`, logMsg);
+        onBanterEvent(`Player sunk Amberfire's ${hitShip.name} at ${label}!`, logMsg);
       }
     } else {
       onPlayTone(320, 0.07, 'sine');
@@ -455,7 +455,7 @@ export function BattleshipGame({
       onMatchEnd(
         'win',
         shotCount,
-        'Player sunk the entire VENEX fleet in Battleship!',
+        'Player sunk the entire Amberfire fleet in Battleship!',
         `Sunk all 5 ships in ${shotCount} shots`
       );
       return;
@@ -479,7 +479,7 @@ export function BattleshipGame({
           if (isShipSunk(playerHitShip, nextAiShots)) {
             const pShipName = shipLabel(playerHitShip.id, playerHitShip.name);
             aiLog = bt.aiFiredSunk(aiLabel, pShipName);
-            onBanterEvent(`VENEX sunk the player's ${playerHitShip.name}!`, aiLog);
+            onBanterEvent(`Amberfire sunk the player's ${playerHitShip.name}!`, aiLog);
           }
         } else {
           onPlayTone(410, 0.06, 'sine');
@@ -494,8 +494,8 @@ export function BattleshipGame({
           onMatchEnd(
             'loss',
             shotCount,
-            'VENEX AI sunk the entire player fleet in Battleship!',
-            `VENEX won in ${nextAiShots.flat().filter(Boolean).length} AI shots`
+            'Amberfire sunk the entire player fleet in Battleship!',
+            `Amberfire won in ${nextAiShots.flat().filter(Boolean).length} AI shots`
           );
         }
       }

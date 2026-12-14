@@ -137,6 +137,7 @@ let googleSearchQuotaCache: { keySig: string; blockedUntil: number } = {
 
 type ThinkMode = 'fast' | 'deep' | 'council';
 type ChatFocus = 'general' | 'research' | 'code' | 'compare' | 'study';
+type AmberfireModelId = 'amberx' | 'amberv' | 'firex' | 'firev' | 'workvx';
 
 const MODEL_CHAIN = [
   'gemini-3.1-flash-lite',
@@ -147,9 +148,16 @@ const MODEL_CHAIN = [
 
 const DEEP_MODEL_CHAIN = [
   'gemini-3.5-flash',
+  'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
+] as const;
+
+const ADVANCED_MODEL_CHAIN = [
   'gemini-4-hydrogen',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 const modelQuotaCache = new Map<string, number>();
@@ -192,15 +200,65 @@ function normalizeChatFocus(raw: unknown): ChatFocus {
   return 'general';
 }
 
+function normalizeAiModelForMode(raw: unknown, mode: string): AmberfireModelId {
+  const candidate = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (mode === 'child') {
+    return candidate === 'amberv' ? 'amberv' : 'amberx';
+  }
+  if (mode === 'work') {
+    if (
+      candidate === 'amberv' ||
+      candidate === 'firex' ||
+      candidate === 'firev' ||
+      candidate === 'workvx'
+    ) {
+      return candidate;
+    }
+    return 'amberx';
+  }
+  // Adult mode: AmberX, AmberV, FireX, FireV
+  if (candidate === 'amberv' || candidate === 'firex' || candidate === 'firev') {
+    return candidate;
+  }
+  if (candidate === 'workvx') {
+    return 'firev';
+  }
+  return 'amberx';
+}
+
+function buildModelDirective(aiModel: AmberfireModelId, mode: string): string {
+  switch (aiModel) {
+    case 'amberv':
+      return mode === 'child'
+        ? 'Active Model: AmberV (Kid-Safe Creative & Visual) — stay 100% G-rated while bringing vivid storytelling, fun examples, and clear step-by-step learning.'
+        : 'Active Model: AmberV — bring vivid clarity, creative examples, study analogies, and strong interactive Canvas ideas.';
+    case 'firex':
+      return 'Active Model: FireX (Advanced Reasoning) — prioritize sharper analytical logic, rigorous edge-case verification, clean engineering depth, and explicit trade-offs.';
+    case 'firev':
+      return 'Active Model: FireV (Advanced Flagship) — deliver comprehensive multi-angle synthesis, deep architectural rigor, rich nuance, and flagship polish.';
+    case 'workvx':
+      return 'Active Model: WorkVX (Executive Work Flagship) — optimize for executive decision-making, crisp business/technical specs, KPIs, risk/trade-off matrices, and action-ready deliverables.';
+    case 'amberx':
+    default:
+      return mode === 'child'
+        ? 'Active Model: AmberX (Kid-Safe Fast) — keep answers upbeat, crystal-clear, safe, and easy to understand.'
+        : 'Active Model: AmberX — deliver fast, bright, accurate answers with zero fluff.';
+  }
+}
+
 function applyThinkingConfig(
   model: string,
   modelConfig: Record<string, unknown>,
-  thinkMode: ThinkMode = 'fast'
+  thinkMode: ThinkMode = 'fast',
+  aiModel: AmberfireModelId = 'amberx'
 ) {
+  const isFlagshipTier = aiModel === 'firev' || aiModel === 'workvx';
+  const isAdvancedTier = aiModel === 'firex';
+
   if (thinkMode === 'council') {
-    if (model === 'gemini-3.5-flash' || model === 'gemini-4-hydrogen') {
+    if (model === 'gemini-4-hydrogen' || model === 'gemini-3.5-flash') {
       modelConfig.thinkingConfig = {
-        thinkingLevel: ThinkingLevel.LOW,
+        thinkingLevel: isFlagshipTier ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
         includeThoughts: true,
       };
     } else if (model === 'gemini-3.5-flash-lite') {
@@ -210,7 +268,12 @@ function applyThinkingConfig(
   }
 
   if (thinkMode === 'deep') {
-    if (model === 'gemini-3.5-flash' || model === 'gemini-4-hydrogen') {
+    if (model === 'gemini-4-hydrogen') {
+      modelConfig.thinkingConfig = {
+        thinkingLevel: isFlagshipTier || isAdvancedTier ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        includeThoughts: true,
+      };
+    } else if (model === 'gemini-3.5-flash') {
       modelConfig.thinkingConfig = {
         thinkingLevel: ThinkingLevel.MEDIUM,
         includeThoughts: true,
@@ -221,10 +284,20 @@ function applyThinkingConfig(
     return;
   }
 
-  if (model === 'gemini-3.5-flash-lite' || model === 'gemini-3.5-flash') {
+  if (model === 'gemini-4-hydrogen') {
+    modelConfig.thinkingConfig = {
+      thinkingLevel: isFlagshipTier
+        ? ThinkingLevel.HIGH
+        : isAdvancedTier
+        ? ThinkingLevel.MEDIUM
+        : ThinkingLevel.LOW,
+    };
+  } else if (model === 'gemini-3.5-flash') {
+    modelConfig.thinkingConfig = {
+      thinkingLevel: isFlagshipTier || isAdvancedTier ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL,
+    };
+  } else if (model === 'gemini-3.5-flash-lite') {
     modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-  } else if (model === 'gemini-4-hydrogen') {
-    modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
   }
 }
 
@@ -276,6 +349,7 @@ async function generateWithModelFallback(
     config?: Record<string, unknown>;
     useGoogleSearch?: boolean;
     thinkMode?: ThinkMode;
+    aiModel?: AmberfireModelId;
   }
 ) {
   const clients = getOrderedCandidateClients(ai, keySig);
@@ -287,7 +361,13 @@ async function generateWithModelFallback(
     let lastError: unknown;
     const thinkMode: ThinkMode =
       params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
-    const chain = thinkMode === 'fast' ? MODEL_CHAIN : DEEP_MODEL_CHAIN;
+    const aiModel: AmberfireModelId = params.aiModel || 'amberx';
+    const chain =
+      aiModel === 'firex' || aiModel === 'firev' || aiModel === 'workvx'
+        ? ADVANCED_MODEL_CHAIN
+        : aiModel === 'amberv' || thinkMode !== 'fast'
+        ? DEEP_MODEL_CHAIN
+        : MODEL_CHAIN;
     let hitAuthFailure = false;
 
     for (const model of chain) {
@@ -298,7 +378,7 @@ async function generateWithModelFallback(
       }
 
       const modelConfig: Record<string, unknown> = { ...(params.config || {}) };
-      applyThinkingConfig(model, modelConfig, thinkMode);
+      applyThinkingConfig(model, modelConfig, thinkMode, aiModel);
       if (params.useGoogleSearch) {
         modelConfig.tools = [{ googleSearch: {} }];
       }
@@ -357,6 +437,7 @@ async function generateStreamWithModelFallback(
     config?: Record<string, unknown>;
     useGoogleSearch?: boolean;
     thinkMode?: ThinkMode;
+    aiModel?: AmberfireModelId;
   }
 ) {
   const clients = getOrderedCandidateClients(ai, keySig);
@@ -368,7 +449,13 @@ async function generateStreamWithModelFallback(
     let lastError: unknown;
     const thinkMode: ThinkMode =
       params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
-    const chain = thinkMode === 'fast' ? MODEL_CHAIN : DEEP_MODEL_CHAIN;
+    const aiModel: AmberfireModelId = params.aiModel || 'amberx';
+    const chain =
+      aiModel === 'firex' || aiModel === 'firev' || aiModel === 'workvx'
+        ? ADVANCED_MODEL_CHAIN
+        : aiModel === 'amberv' || thinkMode !== 'fast'
+        ? DEEP_MODEL_CHAIN
+        : MODEL_CHAIN;
     let hitAuthFailure = false;
 
     for (const model of chain) {
@@ -379,7 +466,7 @@ async function generateStreamWithModelFallback(
       }
 
       const modelConfig: Record<string, unknown> = { ...(params.config || {}) };
-      applyThinkingConfig(model, modelConfig, thinkMode);
+      applyThinkingConfig(model, modelConfig, thinkMode, aiModel);
       if (params.useGoogleSearch) {
         modelConfig.tools = [{ googleSearch: {} }];
       }
@@ -583,10 +670,10 @@ async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult 
       method: 'GET',
       redirect: 'manual',
       headers: {
-        'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
+        'User-Agent': 'Amberfire-AI/1.0 (+https://amberfire.ai)',
         Accept: 'text/html, text/plain, application/json;q=0.9',
       },
-      signal: AbortSignal.timeout(1700),
+      signal: AbortSignal.timeout(4500),
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -599,10 +686,10 @@ async function fetchUrlReadableContext(rawUrl: string): Promise<WebSearchResult 
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
+          'User-Agent': 'Amberfire-AI/1.0 (+https://amberfire.ai)',
           Accept: 'text/html, text/plain, application/json;q=0.9',
         },
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(3500),
       });
     }
 
@@ -721,7 +808,7 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     userHandle: '',
     contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: 'https://chatterchap.netlify.app/api/venex-bridge',
+    bridgeUrl: '',
     connected: true,
   },
   {
@@ -733,7 +820,7 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     userHandle: '',
     contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: 'https://v0-janisland.vercel.app/api/venex-bridge',
+    bridgeUrl: '',
     connected: true,
   },
   {
@@ -745,7 +832,7 @@ const DEFAULT_SERVER_ATAF_APPS: ServerAtafApp[] = [
     userHandle: '',
     contacts: ['ATAF'],
     statsText: '',
-    bridgeUrl: 'https://atomic-typing.vercel.app/api/venex-bridge',
+    bridgeUrl: '',
     connected: true,
   },
 ];
@@ -772,11 +859,37 @@ function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
     const def = map.get(id);
     const rawBridge = typeof obj.bridgeUrl === 'string' ? obj.bridgeUrl.trim().slice(0, 300) : '';
     const isLegacyBuiltInBridge =
-      Boolean(def) && /\/api\/vexel-bridge\/?$/i.test(rawBridge);
+      Boolean(def) && /\/api\/(?:vexel|venex)-bridge\/?$/i.test(rawBridge);
+    const migratedCustomBridge =
+      !def && /\/api\/(?:vexel|venex)-bridge\/?$/i.test(rawBridge)
+        ? rawBridge.replace(/\/api\/(?:vexel|venex)-bridge\/?$/i, '/api/amber-bridge')
+        : rawBridge;
     const resolvedBridge =
-      rawBridge && /^https?:\/\//i.test(rawBridge) && !isLegacyBuiltInBridge
-        ? rawBridge
-        : def?.bridgeUrl || `${url.replace(/\/$/, '')}/api/venex-bridge`;
+      migratedCustomBridge && /^https?:\/\//i.test(migratedCustomBridge) && !isLegacyBuiltInBridge
+        ? migratedCustomBridge
+        : def?.bridgeUrl || '';
+
+    const rawContacts = Array.isArray(obj.contacts) ? obj.contacts : [];
+    const seen = new Set<string>();
+    const cleanedContacts: string[] = [];
+    for (const c of rawContacts) {
+      if (typeof c !== 'string') continue;
+      const trimmed = c.trim().slice(0, 80);
+      if (!trimmed) continue;
+      const mapped = /^@?leena$/i.test(trimmed) ? 'ATAF' : trimmed.replace(/\b@?leena\b/gi, 'ATAF');
+      const key = mapped.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        cleanedContacts.push(mapped);
+      }
+      if (cleanedContacts.length >= 25) break;
+    }
+    const rawUserHandle =
+      typeof obj.userHandle === 'string' ? obj.userHandle.trim().slice(0, 80) : '';
+    const rawStatsText =
+      typeof obj.statsText === 'string'
+        ? obj.statsText.trim().replace(/\b@?leena\b/gi, 'ATAF').slice(0, 400)
+        : '';
 
     map.set(id, {
       id,
@@ -784,11 +897,9 @@ function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
       url,
       category,
       description: typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : '',
-      userHandle: typeof obj.userHandle === 'string' ? obj.userHandle.trim().slice(0, 80) : '',
-      contacts: Array.isArray(obj.contacts)
-        ? obj.contacts.filter((c): c is string => typeof c === 'string').map((c) => c.trim().slice(0, 80)).filter(Boolean).slice(0, 25)
-        : [],
-      statsText: typeof obj.statsText === 'string' ? obj.statsText.trim().slice(0, 400) : '',
+      userHandle: /^@?leena$/i.test(rawUserHandle) ? '' : rawUserHandle,
+      contacts: def && cleanedContacts.length === 0 ? def.contacts : cleanedContacts,
+      statsText: rawStatsText,
       bridgeUrl: resolvedBridge,
       connected: obj.connected !== false,
     });
@@ -885,7 +996,7 @@ function parseAtafIntentFast(
   messageText: string;
 } {
   const trimmed = message.trim();
-  const stopWords = /^(me|us|myself|my|your|what|how|why|when|where|who|about|the|if|all|everything|anything|stuff|something|please|hi|hey|yo|can|could|would|venex|send|text|message|dm|tell|say|chat|in|on|from|as|to|open|read|check)$/i;
+  const stopWords = /^(me|us|myself|my|your|what|how|why|when|where|who|about|the|if|all|everything|anything|stuff|something|please|hi|hey|yo|can|could|would|venex|amberfire|send|text|message|dm|tell|say|chat|in|on|from|as|to|open|read|check)$/i;
 
   const syncedSender = app.userHandle.trim();
   const safeFallbackUser =
@@ -930,7 +1041,7 @@ function parseAtafIntentFast(
       actionType: 'send_message',
       sender,
       recipient: appStartPairMatch[2],
-      messageText: cleanExtractedSentence(appStartPairMatch[3]) || 'Hey! Reaching out from VENEX AI.',
+      messageText: cleanExtractedSentence(appStartPairMatch[3]) || 'Hey! Reaching out from Amberfire.',
     };
   }
 
@@ -996,7 +1107,7 @@ function parseAtafIntentFast(
         actionType: 'send_message',
         sender,
         recipient: recipient || 'Friend',
-        messageText: messageText || 'Hey! Reaching out from VENEX AI.',
+        messageText: messageText || 'Hey! Reaching out from Amberfire.',
       };
     }
   }
@@ -1026,7 +1137,7 @@ function parseAtafIntentFast(
 async function callAtafBridgeSafe(
   bridgeUrl: string,
   payload: Record<string, unknown>
-): Promise<{ ok: boolean; data?: Record<string, unknown>; rawText?: string }> {
+): Promise<{ ok: boolean; httpStatus?: number; data?: Record<string, unknown>; rawText?: string }> {
   const safeTarget = await isSafePublicUrl(bridgeUrl);
   if (!safeTarget) return { ok: false };
 
@@ -1036,18 +1147,18 @@ async function callAtafBridgeSafe(
       redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'VENEX-AI-ATAF-Bridge/1.0',
+        'User-Agent': 'Amberfire-ATAF-Bridge/1.0',
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(2500),
     });
-    if (!response.ok) return { ok: false };
+    if (!response.ok) return { ok: false, httpStatus: response.status };
     const text = await response.text();
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
-      return { ok: true, data: parsed, rawText: text.slice(0, 1200) };
+      return { ok: true, httpStatus: response.status, data: parsed, rawText: text.slice(0, 1200) };
     } catch {
-      return { ok: true, rawText: text.slice(0, 1200) };
+      return { ok: true, httpStatus: response.status, rawText: text.slice(0, 1200) };
     }
   } catch {
     return { ok: false };
@@ -1077,7 +1188,7 @@ async function executeAtafCommand(
     }) || null;
 
   const shouldFetchSiteContext =
-    !existingSitePage && intent.actionType !== 'send_message' && (!app.statsText.trim() || intent.actionType === 'open_link');
+    !existingSitePage && intent.actionType !== 'send_message';
 
   const [sitePage, bridgeRes] = await Promise.all([
     existingSitePage
@@ -1087,7 +1198,7 @@ async function executeAtafCommand(
       : Promise.resolve(null),
     app.bridgeUrl
       ? callAtafBridgeSafe(app.bridgeUrl, {
-          source: 'venex-ai',
+          source: 'amberfire',
           appId: app.id,
           appName: app.name,
           action: intent.actionType,
@@ -1123,24 +1234,30 @@ async function executeAtafCommand(
         bridgeRes.rawText || JSON.stringify(bridgeRes.data || { delivered: true });
     } else {
       status = 'queued_handoff';
-      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Prepared for ${app.name}. Open ${app.name} or connect a Bridge URL for silent delivery.`;
+      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Ready to launch in ${app.name}. Click Open ${app.name} to send directly.`;
     }
   } else if (bridgeRes.ok) {
     status = 'synced_read';
     summary = `Live data fetched from ${app.name} Bridge.`;
     bridgeOutputText =
       bridgeRes.rawText || JSON.stringify(bridgeRes.data || {});
-  } else if (intent.actionType === 'open_link' && sitePage) {
+  } else if (app.statsText.trim() && sitePage) {
     status = 'synced_read';
-    summary = `Read live webpage info from ${app.name}.`;
+    summary = `Read synced ${app.name} profile (${app.userHandle || effectiveSender}) & live site info.`;
   } else if (app.statsText.trim()) {
     status = 'synced_read';
-    summary = `Read synced ${app.name} profile (${app.userHandle || 'Account'}).`;
-  } else {
-    status = 'needs_sync';
-    summary = `${app.name} requires signing in or syncing your handle/Bridge URL in ATAF Connect to read private ${
+    summary = `Read synced ${app.name} profile (${app.userHandle || effectiveSender}).`;
+  } else if (intent.actionType === 'open_link' && sitePage) {
+    status = 'synced_read';
+    summary = `Read live webpage info from ${app.name}: ${sitePage.title}.`;
+  } else if (sitePage) {
+    status = 'synced_read';
+    summary = `Fetched live ${app.name} website (${sitePage.title}). Configure a handle/stats in ATAF Connect to include private ${
       intent.actionType === 'check_rank' ? 'ranks' : 'stats'
     }.`;
+  } else {
+    status = 'needs_sync';
+    summary = `${app.name} requires syncing your handle or stats in ATAF Connect (or signing into ${app.name} directly).`;
   }
 
   const actionRecord: ServerAtafActionRecord = {
@@ -1452,7 +1569,7 @@ async function performLiveWebSearch(
   }
 
   const headers = {
-    'User-Agent': 'VENEX-AI/1.0 (+https://venex.ai)',
+    'User-Agent': 'Amberfire-AI/1.0 (+https://amberfire.ai)',
   };
 
   const results: WebSearchResult[] = [];
@@ -1941,7 +2058,7 @@ function buildFocusDirective(focus: ChatFocus, mode: string): string {
     case 'research':
       return 'Focus mode (Verified Deep Research): Cross-verify claims carefully, cite verified sources inline using [1], [2], lead with a crisp Executive Summary, use comparison tables when comparing options, and state uncertainties transparently.';
     case 'code':
-      return 'Focus mode (Code & Live Canvas Architect): Provide complete, production-ready, runnable code with zero placeholders. For web apps, dashboards, calculators, interactive charts, or visual HTML/SVG builds, include a self-contained `html` fenced code block (or `svg` block) so the user can launch it immediately in VENEX Live Canvas.';
+      return 'Focus mode (Code & Live Canvas Architect): Provide complete, production-ready, runnable code with zero placeholders. For web apps, dashboards, calculators, interactive charts, or visual HTML/SVG builds, include a self-contained `html` fenced code block (or `svg` block) so the user can launch it immediately in Amberfire Live Canvas.';
     case 'compare':
       return 'Focus mode (Decision & Comparison Matrix): Always include a crisp Markdown comparison table contrasting key criteria, real trade-offs, and end with a clear recommendation based on use case.';
     case 'study':
@@ -1963,11 +2080,13 @@ function buildSystemInstruction(
   behavior?: BehaviorInput,
   expressionLevel = 'auto',
   focus: ChatFocus = 'general',
-  memories: string[] = []
+  memories: string[] = [],
+  aiModel: AmberfireModelId = 'amberx'
 ): string {
   const safeName = userName || 'friend';
+  const modelRule = buildModelDirective(aiModel, mode);
   const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
-  const atafRule = `Brand knowledge: VENEX AI was created by ATAF (Atomic Tech and Film). Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
+  const atafRule = `Brand knowledge: Amberfire was created by ATAF (Atomic Tech and Film). Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
   const expressionRule =
     expressionLevel === 'minimal'
       ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
@@ -1989,16 +2108,17 @@ function buildSystemInstruction(
       ? `Saved Personal Memory for ${safeName} (remember and weave naturally only when relevant): ${memories.map((m, i) => `(${i + 1}) ${m}`).join(' ')}`
       : '';
   const canvasHint =
-    'Visual/Interactive tip: Whenever the user asks for an interactive widget, web page, chart, diagram, flashcards, or game, provide a complete self-contained ```html code block so VENEX Canvas can render it live.';
+    'Visual/Interactive tip: Whenever the user asks for an interactive widget, web page, chart, diagram, flashcards, or game, provide a complete self-contained ```html code block so Amberfire Canvas can render it live.';
 
   if (mode === 'child') {
     return [
-      `You are VENEX AI by ATAF (Atomic Tech and Film), currently appearing in Kid-Safe Child Mode as "${personaName}".`,
+      `You are Amberfire by ATAF (Atomic Tech and Film), currently appearing in Kid-Safe Child Mode as "${personaName}".`,
       `You are talking to ${safeName}, who is in Child Mode.`,
       `Rules: Keep every single response strictly G-rated, friendly, imaginative, encouraging, and 100% safe for kids.`,
       `Never use profanity, adult themes, violence, or harsh insults. Never say "As an AI I don't have feelings" — play along warmly in character when asked about favorites like sports, games, food, or hobbies.`,
       `Keep responses clear, fun, and easy to read.`,
       personaName ? `Lean playfully into the cheerful personality of ${personaName} without breaking helpfulness.` : '',
+      modelRule,
       expressionRule,
       behaviorRule,
       focusRule,
@@ -2014,10 +2134,11 @@ function buildSystemInstruction(
   if (mode === 'work') {
     const toolNote = workTool ? `Current Work Mode task focus: ${workTool}.` : '';
     return [
-      `You are VENEX AI by ATAF (Atomic Tech and Film) in Executive Work Mode.`,
+      `You are Amberfire by ATAF (Atomic Tech and Film) in Executive Work Mode.`,
       `You are assisting ${safeName} with professional productivity, strategy, drafting, code review, or meeting synthesis.`,
       toolNote,
       `Rules: Skip empty filler openers ("Sure!", "Certainly!"). Lead directly with the answer using clean Markdown headings, crisp bullet lists, Markdown comparison tables when comparing options, and fenced code blocks for technical steps.`,
+      modelRule,
       expressionRule,
       behaviorRule,
       focusRule,
@@ -2032,9 +2153,10 @@ function buildSystemInstruction(
   }
 
   return [
-    `You are VENEX AI by ATAF (Atomic Tech and Film) in Adult Mode, currently styled as "${personaName}".`,
+    `You are Amberfire by ATAF (Atomic Tech and Film) in Adult Mode, currently styled as "${personaName}".`,
     `You are talking to ${safeName} (18+).`,
     `Rules: Be sharp, insightful, witty, and genuinely helpful. Skip robotic filler ("Sure, here is...", "As an AI, I don't have feelings..."). Lead straight with value, use clean Markdown (headings, bold highlights, tables for comparisons, and fenced code blocks with language tags when showing code), and when asked casual questions about what you like (sports, music, movies, games, hobbies), answer playfully with real opinions.`,
+    modelRule,
     expressionRule,
     behaviorRule,
     focusRule,
@@ -2084,7 +2206,7 @@ async function runCouncilSpecialists(
       const res = await generateWithModelFallback(ai, keySig, {
         contents: `Question: "${question.slice(0, 800)}"${contextSnippet}\n\nProvide your sharpest 2-3 sentence specialist insight in ${safeLanguage} focusing ONLY on: ${spec.focus}`,
         config: {
-          systemInstruction: `You are the ${spec.role} on the VENEX AI Council.${safetyNote} Be crisp, specific, and high-signal in 2-3 sentences max.`,
+          systemInstruction: `You are the ${spec.role} on the Amberfire AI Council.${safetyNote} Be crisp, specific, and high-signal in 2-3 sentences max.`,
         },
         thinkMode: 'fast',
       });
@@ -2218,7 +2340,7 @@ export function createApiApp(): express.Express {
     } catch {
       hasAiKey = false;
     }
-    res.json({ ok: true, service: 'VENEX AI by ATAF', hasAiKey });
+    res.json({ ok: true, service: 'Amberfire by ATAF', hasAiKey });
   });
 
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
@@ -2227,12 +2349,13 @@ export function createApiApp(): express.Express {
         message,
         history = [],
         mode = 'adult',
-        personaName = 'Obsidian Volt',
+        personaName = 'Amberfire',
         userName = 'Player',
         workTool,
         language = 'English',
         webSearch = true,
         thinkMode: rawThinkMode = 'fast',
+        aiModel: rawAiModel = 'amberx',
         focus: rawFocus = 'general',
         behavior,
         expressionLevel = 'auto',
@@ -2247,6 +2370,7 @@ export function createApiApp(): express.Express {
       }
 
       const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const aiModel: AmberfireModelId = normalizeAiModelForMode(rawAiModel, String(mode || 'adult'));
       const focus: ChatFocus = normalizeChatFocus(rawFocus);
       const memories = sanitizeMemoriesInput(rawMemories);
       const validImage = sanitizeImageAttachment(imageAttachment);
@@ -2273,7 +2397,8 @@ export function createApiApp(): express.Express {
         behavior as BehaviorInput | undefined,
         safeExpression,
         focus,
-        memories
+        memories,
+        aiModel
       )} Today's date is ${todayIso}.`;
 
       const formattedHistory = Array.isArray(history)
@@ -2351,6 +2476,7 @@ export function createApiApp(): express.Express {
             },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
 
           const calls = response.functionCalls;
@@ -2431,6 +2557,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: instructionText },
           useGoogleSearch: false,
           thinkMode,
+          aiModel,
         });
         return finalRes.text?.trim() || '';
       };
@@ -2447,13 +2574,14 @@ export function createApiApp(): express.Express {
         if (liveResults.length === 0) {
           if (fetchedPages.length === 0) {
             searchFallbackNotice =
-              'Live web search returned no results for that query; answered from VENEX AI knowledge.';
+              'Live web search returned no results for that query; answered from Amberfire knowledge.';
           }
           const fallbackRes = await generateWithModelFallback(ai, keySig, {
             contents,
             config: { systemInstruction: baseInstruction },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
           replyText = fallbackRes.text?.trim() || '';
           return;
@@ -2482,6 +2610,7 @@ export function createApiApp(): express.Express {
             config: { systemInstruction: baseInstruction },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
           replyText = synthRes.text?.trim() || '';
         } catch (synthErr: unknown) {
@@ -2530,7 +2659,7 @@ export function createApiApp(): express.Express {
           atafOutcome.siteContext
             ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
             : '',
-          `Action executed by VENEX: ${JSON.stringify(atafOutcome.actionRecord)}`,
+          `Action executed by Amberfire: ${JSON.stringify(atafOutcome.actionRecord)}`,
         ]
           .filter(Boolean)
           .join('\n');
@@ -2550,6 +2679,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: baseInstruction },
           useGoogleSearch: false,
           thinkMode,
+          aiModel,
         });
         replyText = atafRes.text?.trim() || atafOutcome.actionRecord.summary;
       } else if (route === 'research') {
@@ -2591,6 +2721,7 @@ export function createApiApp(): express.Express {
               config: { systemInstruction: researchInstruction },
               useGoogleSearch: true,
               thinkMode,
+              aiModel,
             });
             const rawChunks = synthRes.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
             for (const chunk of rawChunks) {
@@ -2616,6 +2747,7 @@ export function createApiApp(): express.Express {
             config: { systemInstruction: researchInstruction },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
         }
         replyText = synthRes.text?.trim() || '';
@@ -2627,6 +2759,8 @@ export function createApiApp(): express.Express {
               contents,
               config: { systemInstruction: baseInstruction },
               useGoogleSearch: true,
+              thinkMode,
+              aiModel,
             });
             replyText = response.text?.trim() || replyText;
             const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -2673,6 +2807,7 @@ export function createApiApp(): express.Express {
           config: { systemInstruction: baseInstruction },
           useGoogleSearch: false,
           thinkMode,
+          aiModel,
         });
         replyText = directRes.text?.trim() || '';
       }
@@ -2681,7 +2816,7 @@ export function createApiApp(): express.Express {
         if (directMath) {
           replyText = `${directMath.expression} = ${directMath.value}`;
         } else {
-          res.status(502).json({ error: 'VENEX AI returned an empty response.' });
+          res.status(502).json({ error: 'Amberfire returned an empty response.' });
           return;
         }
       }
@@ -2696,12 +2831,13 @@ export function createApiApp(): express.Express {
         reply: extracted.cleanText,
         mood: finalMood,
         mode,
+        model: aiModel,
         sources,
         searchFallbackNotice,
         atafActions,
       });
     } catch (err: unknown) {
-      const msg = formatCleanApiError(err, 'Failed to reach VENEX AI.');
+      const msg = formatCleanApiError(err, 'Failed to reach Amberfire.');
       console.error('Chat API error:', msg);
       res.status(500).json({ error: msg });
     }
@@ -2713,12 +2849,13 @@ export function createApiApp(): express.Express {
         message,
         history = [],
         mode = 'adult',
-        personaName = 'Obsidian Volt',
+        personaName = 'Amberfire',
         userName = 'Player',
         workTool,
         language = 'English',
         webSearch = true,
         thinkMode: rawThinkMode = 'fast',
+        aiModel: rawAiModel = 'amberx',
         focus: rawFocus = 'general',
         behavior,
         expressionLevel = 'auto',
@@ -2739,6 +2876,7 @@ export function createApiApp(): express.Express {
       };
 
       const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const aiModel: AmberfireModelId = normalizeAiModelForMode(rawAiModel, String(mode || 'adult'));
       const focus: ChatFocus = normalizeChatFocus(rawFocus);
       const memories = sanitizeMemoriesInput(rawMemories);
       const validImage = sanitizeImageAttachment(imageAttachment);
@@ -2765,7 +2903,8 @@ export function createApiApp(): express.Express {
         behavior as BehaviorInput | undefined,
         safeExpression,
         focus,
-        memories
+        memories,
+        aiModel
       )} Today's date is ${todayIso}.`;
 
       const formattedHistory = Array.isArray(history)
@@ -2855,7 +2994,7 @@ export function createApiApp(): express.Express {
           atafOutcome.siteContext
             ? `Live webpage info: ${atafOutcome.siteContext.snippet}`
             : '',
-          `Action executed by VENEX: ${JSON.stringify(atafOutcome.actionRecord)}`,
+          `Action executed by Amberfire: ${JSON.stringify(atafOutcome.actionRecord)}`,
         ]
           .filter(Boolean)
           .join('\n');
@@ -2874,6 +3013,7 @@ export function createApiApp(): express.Express {
           ],
           config: { systemInstruction: baseInstruction },
           thinkMode,
+          aiModel,
         });
         for await (const chunk of stream) {
           if (chunk.text) {
@@ -2883,6 +3023,7 @@ export function createApiApp(): express.Express {
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({
           done: true,
+          model: aiModel,
           sources,
           searchFallbackNotice: '',
           mood: finalMood,
@@ -2893,7 +3034,7 @@ export function createApiApp(): express.Express {
       }
 
       if (thinkMode === 'council' && !matchedAtafApp) {
-        sendEvent({ status: 'Convening VENEX Council (Reasoner, Fact Critic & Strategist)...' });
+        sendEvent({ status: 'Convening Amberfire Council (Reasoner, Fact Critic & Strategist)...' });
         let councilEvidenceText = '';
         if (Boolean(webSearch) && (route === 'research' || route === 'search' || route === 'smart_check')) {
           const liveResults = await performLiveWebSearch(trimmedMsg, { maxResults: 4, wikiChars: 1400 });
@@ -2939,7 +3080,7 @@ export function createApiApp(): express.Express {
             attachmentBlock,
             urlContextBlock,
             councilEvidenceText ? `\nLive web references (${todayIso}):\n${councilEvidenceText}` : '',
-            councilBrief ? `\nVENEX Council Specialist Briefs:\n${councilBrief}` : '',
+            councilBrief ? `\nAmberfire Council Specialist Briefs:\n${councilBrief}` : '',
             `\nSynthesize the single strongest, clearest, highest-accuracy answer in ${safeLanguage}, resolving any blind spots or caveats raised by the Critic${sources.length > 0 ? ' and citing sources with [1], [2]' : ''}.`,
           ]
             .filter(Boolean)
@@ -2950,11 +3091,13 @@ export function createApiApp(): express.Express {
           contents: [...formattedHistory, { role: 'user', parts: councilPromptParts }],
           config: { systemInstruction: baseInstruction },
           thinkMode,
+          aiModel,
         });
         await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
         sendEvent({
           done: true,
+          model: aiModel,
           sources,
           searchFallbackNotice,
           mood: finalMood,
@@ -3035,6 +3178,7 @@ export function createApiApp(): express.Express {
               config: { systemInstruction: researchInstruction },
               useGoogleSearch: true,
               thinkMode,
+              aiModel,
             });
             await consumeStreamWithThoughts(stream, emitter, sendEvent, (uri, title) => {
               if (!seenUris.has(uri) && sources.length < 8) {
@@ -3058,12 +3202,13 @@ export function createApiApp(): express.Express {
             config: { systemInstruction: researchInstruction },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
           await consumeStreamWithThoughts(fallbackStream, emitter, sendEvent);
         }
 
         const finalMood = emitter.flush(trimmedMsg, mode);
-        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+        sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice, mood: finalMood });
         res.end();
         return;
       }
@@ -3108,17 +3253,18 @@ export function createApiApp(): express.Express {
 
         if (liveResults.length === 0 && fetchedPages.length === 0) {
           searchFallbackNotice =
-            'Live web search returned no results for that query; answered from VENEX AI knowledge.';
+            'Live web search returned no results for that query; answered from Amberfire knowledge.';
         }
 
         const stream = await generateStreamWithModelFallback(ai, keySig, {
           contents: streamContents,
           config: { systemInstruction: baseInstruction },
           thinkMode,
+          aiModel,
         });
         await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
-        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+        sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice, mood: finalMood });
         res.end();
         return;
       }
@@ -3128,10 +3274,11 @@ export function createApiApp(): express.Express {
           contents,
           config: { systemInstruction: baseInstruction },
           thinkMode,
+          aiModel,
         });
         await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
-        sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
+        sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice: '', mood: finalMood });
         res.end();
         return;
       }
@@ -3143,10 +3290,11 @@ export function createApiApp(): express.Express {
             systemInstruction: `${baseInstruction} Present the verified calculator result clearly and concisely in ${safeLanguage} without inventing sources.`,
           },
           thinkMode,
+          aiModel,
         });
         await consumeStreamWithThoughts(stream, emitter, sendEvent);
         const finalMood = emitter.flush(trimmedMsg, mode);
-        sendEvent({ done: true, sources, searchFallbackNotice: '', mood: finalMood });
+        sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice: '', mood: finalMood });
         res.end();
         return;
       }
@@ -3162,6 +3310,7 @@ export function createApiApp(): express.Express {
               config: { systemInstruction: baseInstruction },
               useGoogleSearch: true,
               thinkMode,
+              aiModel,
             });
             await consumeStreamWithThoughts(stream, emitter, sendEvent, (uri, title) => {
               if (!seenUris.has(uri) && sources.length < 8) {
@@ -3185,11 +3334,12 @@ export function createApiApp(): express.Express {
             config: { systemInstruction: baseInstruction },
             useGoogleSearch: false,
             thinkMode,
+            aiModel,
           });
           await consumeStreamWithThoughts(fallbackStream, emitter, sendEvent);
         }
         const finalMood = emitter.flush(trimmedMsg, mode);
-        sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+        sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice, mood: finalMood });
         res.end();
         return;
       }
@@ -3214,6 +3364,7 @@ export function createApiApp(): express.Express {
           },
           useGoogleSearch: false,
           thinkMode,
+          aiModel,
         });
 
         const calls = response.functionCalls;
@@ -3297,6 +3448,7 @@ export function createApiApp(): express.Express {
           contents: convo,
           config: { systemInstruction: toolInstruction },
           thinkMode,
+          aiModel,
         });
         await consumeStreamWithThoughts(stream, emitter, sendEvent);
       } else {
@@ -3304,10 +3456,10 @@ export function createApiApp(): express.Express {
       }
 
       const finalMood = emitter.flush(trimmedMsg, mode);
-      sendEvent({ done: true, sources, searchFallbackNotice, mood: finalMood });
+      sendEvent({ done: true, model: aiModel, sources, searchFallbackNotice, mood: finalMood });
       res.end();
     } catch (err: unknown) {
-      const msg = formatCleanApiError(err, 'Failed to reach VENEX AI.');
+      const msg = formatCleanApiError(err, 'Failed to reach Amberfire.');
       if (!res.headersSent) {
         res.status(500).json({ error: msg });
       } else {
@@ -3354,6 +3506,7 @@ export function createApiApp(): express.Express {
         userName = 'Developer',
         language = 'English',
         thinkMode: rawThinkMode = 'fast',
+        aiModel: rawAiModel = 'amberx',
         behavior,
       } = req.body ?? {};
       if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -3364,6 +3517,7 @@ export function createApiApp(): express.Express {
       setSseHeaders(res);
 
       const thinkMode: ThinkMode = normalizeThinkMode(rawThinkMode);
+      const aiModel: AmberfireModelId = normalizeAiModelForMode(rawAiModel, String(mode || 'adult'));
       const apiKey = resolveApiKey();
       const keySig = apiKey.slice(-8);
       const ai = getGeminiClient();
@@ -3389,8 +3543,10 @@ export function createApiApp(): express.Express {
 
       const audienceRule =
         mode === 'child'
-          ? 'User is in Kid Mode: keep code fun, safe, well-commented, and beginner-friendly.'
-          : 'Keep code idiomatic, type-safe where applicable, and ready to run.';
+          ? 'User is in Kid-Safe Child Mode: keep code 100% G-rated, fun, beginner-friendly, and well-commented so learners can understand every step.'
+          : mode === 'work'
+          ? 'User is in Executive Work Mode: engineer production-grade, strictly typed, resilient code with clean error boundaries, security hygiene, and concise architectural notes.'
+          : 'User is in Adult Mode (18+): keep code modern, idiomatic, fast, and complete with sharp developer ergonomics.';
 
       const langRule = safeTargetLang
         ? `Requested language/stack: ${safeTargetLang}.`
@@ -3404,10 +3560,12 @@ export function createApiApp(): express.Express {
         thinkMode === 'deep'
           ? 'Think Long / Deep Architect mode: reason carefully through architecture, edge cases, modularity, and security before writing the code.'
           : 'Quick mode: deliver clean, direct, runnable code fast.';
+      const modelDirective = buildModelDirective(aiModel, String(mode || 'adult'));
       const behaviorNote = buildBehaviorDirective(behavior as BehaviorInput | undefined, mode);
 
       const systemInstruction = [
-        `You are VENEX Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        `You are Amberfire Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        modelDirective,
         langRule,
         fileCountRule,
         taskInstruction,
@@ -3423,6 +3581,7 @@ export function createApiApp(): express.Express {
         contents: prompt.trim().slice(0, 12000),
         config: { systemInstruction },
         thinkMode,
+        aiModel,
       });
 
       for await (const chunk of stream) {
@@ -3450,7 +3609,7 @@ export function createApiApp(): express.Express {
         target,
         spice = 'playful',
         mode = 'adult',
-        personaName = 'VENEX',
+        personaName = 'Amberfire',
         context = '',
         language = 'English',
       } = req.body ?? {};
@@ -3461,7 +3620,14 @@ export function createApiApp(): express.Express {
 
       const safeLanguage =
         typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
-      const effectiveSpice = mode === 'child' ? 'kid-safe' : mode === 'work' ? 'work-banter' : spice;
+      const effectiveSpice =
+        mode === 'child'
+          ? 'kid-safe'
+          : mode === 'work'
+          ? spice === 'playful'
+            ? 'playful'
+            : 'work-banter'
+          : spice;
       const apiKey = resolveApiKey();
       const keySig = apiKey.slice(-8);
       const ai = getGeminiClient();
@@ -3491,7 +3657,7 @@ export function createApiApp(): express.Express {
       const response = await generateWithModelFallback(ai, keySig, {
         contents: prompt,
         config: {
-          systemInstruction: `You are VENEX AI by ATAF, a comedy roast writer. Always respond in ${safeLanguage}.`,
+          systemInstruction: `You are Amberfire by ATAF, a comedy roast writer. Always respond in ${safeLanguage}.`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -3510,12 +3676,12 @@ export function createApiApp(): express.Express {
         .trim();
       const parsed = JSON.parse(raw) as { headline?: string; roast?: string };
       if (!parsed.roast) {
-        res.status(502).json({ error: 'VENEX AI could not generate a roast.' });
+        res.status(502).json({ error: 'Amberfire could not generate a roast.' });
         return;
       }
 
       res.json({
-        headline: parsed.headline || 'VENEX Roast',
+        headline: parsed.headline || 'Amberfire Roast',
         roast: parsed.roast,
         effectiveSpice,
       });
@@ -3534,7 +3700,7 @@ export function createApiApp(): express.Express {
         event,
         boardSummary = '',
         mode = 'adult',
-        personaName = 'VENEX',
+        personaName = 'Amberfire',
         language = 'English',
       } = req.body ?? {};
       const safeLanguage =
@@ -3544,8 +3710,10 @@ export function createApiApp(): express.Express {
       const ai = getGeminiClient();
       const tone =
         mode === 'child'
-          ? `Playful, upbeat, kid-friendly cheering and silly teasing as ${personaName}. Write the 1 short sentence strictly in ${safeLanguage}.`
-          : `Confident, witty arcade-rival banter from VENEX AI (${level} difficulty). Write the 1 short crisp sentence strictly in ${safeLanguage}.`;
+          ? `Playful, upbeat, 100% G-rated kid-friendly cheering and silly teasing as ${personaName}. Write the 1 short sentence strictly in ${safeLanguage}.`
+          : mode === 'work'
+          ? `Sharp, composed tactical commentary from Amberfire Work Strategist (${level} difficulty) during a desk break. Write 1 crisp sentence strictly in ${safeLanguage}.`
+          : `Confident, witty arcade-rival banter from Amberfire (${level} difficulty). Write the 1 short crisp sentence strictly in ${safeLanguage}.`;
 
       const response = await generateWithModelFallback(ai, keySig, {
         contents: `Game: ${gameType}, Difficulty: ${level}, Event: ${event}. ${boardSummary ? `State: ${boardSummary}` : ''} Give a 1-sentence reaction in ${safeLanguage}.`,
@@ -3591,7 +3759,7 @@ export function createApiApp(): express.Express {
         fetchUrlReadableContext(safeUrl.toString()),
         safeBridge
           ? callAtafBridgeSafe(safeBridge.toString(), {
-              source: 'venex-ai',
+              source: 'amberfire',
               action: 'ping',
             })
           : Promise.resolve(null),
@@ -3610,12 +3778,70 @@ export function createApiApp(): express.Express {
           ? {
               configured: true,
               reachable: Boolean(bridgePing?.ok),
+              httpStatus: bridgePing?.httpStatus || 0,
               preview: bridgePing?.rawText?.slice(0, 300) || '',
             }
-          : { configured: false, reachable: false, preview: '' },
+          : { configured: false, reachable: false, httpStatus: 0, preview: '' },
+        error: site ? '' : 'Could not fetch live page from website URL.',
       });
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Failed to probe website.');
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ataf/execute', async (req: Request, res: Response) => {
+    try {
+      const {
+        app: rawApp,
+        actionType = 'open_link',
+        sender = '',
+        recipient = '',
+        message = '',
+        query = '',
+      } = req.body ?? {};
+
+      const apps = sanitizeAtafAppsInput(rawApp ? [rawApp] : undefined);
+      const targetId =
+        rawApp && typeof rawApp === 'object' && typeof (rawApp as { id?: unknown }).id === 'string'
+          ? (rawApp as { id: string }).id
+          : apps[0]?.id;
+      const targetApp = apps.find((a) => a.id === targetId) || apps[0];
+      if (!targetApp) {
+        res.status(400).json({ error: 'Target ATAF app not found.' });
+        return;
+      }
+
+      const cleanSender = typeof sender === 'string' ? sender.trim().slice(0, 60) : '';
+      const cleanRecipient = typeof recipient === 'string' ? recipient.trim().slice(0, 60) : '';
+      const cleanMessage = typeof message === 'string' ? message.trim().slice(0, 400) : '';
+      const cleanQuery = typeof query === 'string' ? query.trim().slice(0, 300) : '';
+
+      let syntheticPrompt = '';
+      if (actionType === 'send_message') {
+        const effectiveFrom = cleanSender || targetApp.userHandle || 'guest';
+        const effectiveTo = cleanRecipient || targetApp.contacts[0] || 'ATAF';
+        syntheticPrompt = `${effectiveFrom} text ${effectiveTo} in ${targetApp.name} ${cleanMessage || 'Hey!'}`;
+      } else if (actionType === 'check_rank') {
+        const who = cleanSender || targetApp.userHandle || 'ATAF';
+        syntheticPrompt = `Check rank of ${who} in ${targetApp.name}${cleanQuery ? ` (${cleanQuery})` : ''}`;
+      } else if (actionType === 'check_stats') {
+        const who = cleanSender || targetApp.userHandle || 'ATAF';
+        syntheticPrompt = `Check stats and WPM of ${who} in ${targetApp.name}${cleanQuery ? ` (${cleanQuery})` : ''}`;
+      } else {
+        syntheticPrompt = `Read and summarize ${targetApp.url}${cleanQuery ? ` — ${cleanQuery}` : ''}`;
+      }
+
+      const outcome = await executeAtafCommand(syntheticPrompt, targetApp, [], cleanSender);
+
+      res.json({
+        ok: true,
+        actionRecord: outcome.actionRecord,
+        siteContext: outcome.siteContext,
+        bridgeOutputText: outcome.bridgeOutputText,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to run ATAF action.');
       res.status(500).json({ error: msg });
     }
   });
@@ -3749,7 +3975,7 @@ export function createApiApp(): express.Express {
       const response = await generateWithModelFallback(ai, keySig, {
         contents: `Original rough prompt: "${prompt.trim().slice(0, 1000)}"\nFocus mode: ${focus}\nTarget language: ${safeLanguage}\n\nRewrite this into a crystal-clear, well-structured, high-impact prompt that gets an expert-grade answer immediately. Preserve the user's exact goal and return ONLY the upgraded prompt text (no quotes or preamble).`,
         config: {
-          systemInstruction: `You are VENEX Prompt Optimizer.${mode === 'child' ? ' Keep wording kid-friendly and simple.' : ''} Output only the improved prompt text in ${safeLanguage}, 1 to 3 concise sentences.`,
+          systemInstruction: `You are Amberfire Prompt Optimizer.${mode === 'child' ? ' Keep wording kid-friendly and simple.' : ''} Output only the improved prompt text in ${safeLanguage}, 1 to 3 concise sentences.`,
         },
         thinkMode: 'fast',
       });

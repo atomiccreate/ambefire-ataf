@@ -14,8 +14,9 @@ import {
   Upload,
   FileCode2,
 } from 'lucide-react';
-import { AccountMode, AiBehaviorConfig, AppLanguage, ThemeDefinition, ThinkMode } from '../types';
+import { AccountMode, AiBehaviorConfig, AmberfireModelId, AppLanguage, ThemeDefinition, ThinkMode } from '../types';
 import { formatLocalizedTime, getLanguageOption, getTranslations } from '../i18n';
+import { getModelsForMode, resolveModelForMode } from '../models';
 import { RichMessage } from './RichMessage';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
 
@@ -24,6 +25,7 @@ interface CodeStudioProps {
   theme: ThemeDefinition;
   userName: string;
   language: AppLanguage;
+  defaultModel?: AmberfireModelId;
   defaultThinkMode?: ThinkMode;
   behavior?: AiBehaviorConfig;
   completionDing?: boolean;
@@ -166,6 +168,7 @@ export function CodeStudio({
   theme,
   userName,
   language,
+  defaultModel = 'amberx',
   defaultThinkMode = 'fast',
   behavior,
   completionDing = true,
@@ -174,6 +177,9 @@ export function CodeStudio({
   const [targetLang, setTargetLang] = useState('');
   const [fileCountInput, setFileCountInput] = useState('');
   const [task, setTask] = useState<CodeTask>('generate');
+  const [selectedModel, setSelectedModel] = useState<AmberfireModelId>(() =>
+    resolveModelForMode(defaultModel, mode)
+  );
   const [thinkMode, setThinkMode] = useState<ThinkMode>(defaultThinkMode);
   const [prompt, setPrompt] = useState('');
   const [rawOutput, setRawOutput] = useState('');
@@ -196,6 +202,12 @@ export function CodeStudio({
 
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
+  const availableModels = getModelsForMode(mode);
+  const activeModel = resolveModelForMode(selectedModel, mode);
+
+  useEffect(() => {
+    setSelectedModel(resolveModelForMode(defaultModel, mode));
+  }, [defaultModel, mode]);
 
   useEffect(() => {
     setThinkMode(defaultThinkMode);
@@ -280,6 +292,7 @@ export function CodeStudio({
           fileCount: parsedCount,
           task,
           mode,
+          aiModel: activeModel,
           userName,
           language: langOpt.aiLanguageName,
           thinkMode,
@@ -365,7 +378,7 @@ export function CodeStudio({
   const handleDownload = () => {
     const content = activeFile ? activeFile.code : rawOutput;
     if (!content) return;
-    const filename = activeFile ? activeFile.name.split('/').pop() || 'venex-snippet.txt' : 'venex-snippet.txt';
+    const filename = activeFile ? activeFile.name.split('/').pop() || 'amberfire-snippet.txt' : 'amberfire-snippet.txt';
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -384,7 +397,7 @@ export function CodeStudio({
             <Code2 className="w-5 h-5 text-blue-500 shrink-0" />
             <div>
               <h2 className="text-lg font-bold font-display">{t.code.title}</h2>
-              <p className={`text-xs ${theme.textSecondary}`}>{t.code.subtitle}</p>
+              <p className={`text-xs ${theme.textSecondary}`}>{t.code.modeSubtitles[mode]}</p>
             </div>
           </div>
 
@@ -426,6 +439,33 @@ export function CodeStudio({
               <Users className="w-3 h-3" />
               {t.code.council}
             </button>
+          </div>
+        </div>
+
+        {/* Amberfire Model Selector */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
+            {t.chat.modelLabel}
+          </span>
+          <div className={`flex flex-wrap items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
+            {availableModels.map((m) => {
+              const active = activeModel === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedModel(m.id)}
+                  title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    active
+                      ? `${theme.accentBg} text-white`
+                      : `${theme.textSecondary} hover:opacity-100`
+                  }`}
+                >
+                  {t.models[m.id].name}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -505,6 +545,24 @@ export function CodeStudio({
               <Upload className="w-3 h-3" />
               {t.code.loadFile}
             </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className={`block text-[11px] font-semibold ${theme.textSecondary}`}>
+              {t.code.starterLabel}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {t.code.starters[mode].map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  onClick={() => setPrompt(starter)}
+                  className={`px-2.5 py-1 text-[11px] rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 text-left`}
+                >
+                  {starter}
+                </button>
+              ))}
+            </div>
           </div>
 
           <textarea

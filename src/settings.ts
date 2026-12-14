@@ -1,8 +1,9 @@
-import { AiActStyle, AppSettings, ExpressionLevel } from './types';
+import { AiActStyle, AmberfireModelId, AppSettings, ExpressionLevel } from './types';
 
 export const SETTINGS_STORAGE_PREFIX = 'vexel_ai_settings_v1_';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  defaultModel: 'amberx',
   defaultThinkMode: 'fast',
   behavior: {
     style: 'balanced',
@@ -15,6 +16,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   completionDing: true,
   reduceMotion: false,
 };
+
+const VALID_MODELS = new Set<AmberfireModelId>([
+  'amberx',
+  'amberv',
+  'firex',
+  'firev',
+  'workvx',
+]);
 
 const VALID_STYLES = new Set<AiActStyle>([
   'balanced',
@@ -62,6 +71,10 @@ export function loadAppSettings(storageKey: string): AppSettings {
 
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
+      defaultModel:
+        parsed.defaultModel && VALID_MODELS.has(parsed.defaultModel)
+          ? parsed.defaultModel
+          : 'amberx',
       defaultThinkMode:
         parsed.defaultThinkMode === 'deep' || parsed.defaultThinkMode === 'council'
           ? parsed.defaultThinkMode

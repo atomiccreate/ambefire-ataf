@@ -2,7 +2,12 @@ import {
   AccountMode,
   AiActStyle,
   AiMood,
+  AmberfireModelId,
   AppLanguage,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
+  AtomicPsdStatus,
   ChatFocus,
   GameLevel,
   GameType,
@@ -164,6 +169,7 @@ export interface UiTranslations {
     idleSignedOutTitle: string;
     idleSignedOutDesc: string;
     signBackIn: string;
+    modeSummary: Record<AccountMode, string>;
   };
   moods: Record<AiMood, string>;
   chat: {
@@ -190,6 +196,7 @@ export interface UiTranslations {
     prompts: Record<AccountMode, string[]>;
     savedBtn: (count: number) => string;
     newChat: string;
+    modelLabel: string;
     thinkingLabel: string;
     quick: string;
     thinkLong: string;
@@ -283,6 +290,7 @@ export interface UiTranslations {
       display: string;
       data: string;
     };
+    defaultModelTitle: string;
     defaultThinkingSpeed: string;
     quickTitle: string;
     quickDesc: string;
@@ -428,6 +436,7 @@ export interface UiTranslations {
     gamesBubble: string;
     gameTitles: {
       battleship: string;
+      uno: string;
       tictactoe: string;
       chess: string;
       connect4: string;
@@ -522,6 +531,9 @@ export interface UiTranslations {
     stopStreaming: string;
     placeholders: Record<'generate' | 'fix' | 'explain' | 'tests', string>;
     errFileSize: string;
+    modeSubtitles: Record<AccountMode, string>;
+    starterLabel: string;
+    starters: Record<AccountMode, string[]>;
   };
   games: {
     names: Record<GameType, string>;
@@ -650,6 +662,93 @@ export interface UiTranslations {
       youPassedStatus: string;
       aiNoMovesStatus: string;
     };
+    modeArenaNote: Record<AccountMode, string>;
+    uno: {
+      title: string;
+      scoreLine: (p: number, ai: number, lvl: string) => string;
+      catchAiBtn: string;
+      unoPrimedBtn: string;
+      unoBtn: string;
+      newMatch: string;
+      aiHandLabel: (count: number) => string;
+      drawBtn: string;
+      activeColorLabel: string;
+      winBanner: string;
+      lossBanner: string;
+      yourTurn: string;
+      aiTurn: string;
+      passTurnBtn: string;
+      chooseColor: string;
+      yourHandLabel: (count: number) => string;
+      playAgain: string;
+      startBanner: (lvl: string) => string;
+      readyStatus: (lvl: string) => string;
+      aiPassed: string;
+      aiPlayedPenalty: (sym: string, n: number) => string;
+      aiSkippedYou: string;
+      aiDrewAndPlayed: (color: string, sym: string) => string;
+      aiDrewPass: string;
+      aiForgotUnoHint: string;
+      aiPlayedCard: (color: string, sym: string) => string;
+      caughtYouPenalty: string;
+      youPlayedPenalty: (sym: string, n: number) => string;
+      youSkippedAi: string;
+      youPlayedCard: (color: string, sym: string) => string;
+      drewPlayableHint: string;
+      drewNoMatch: string;
+      passedTurn: string;
+      unoShouted: string;
+      caughtAiBanner: string;
+      aiActionLog: (s: string) => string;
+      youActionLog: (s: string) => string;
+      colors: Record<'red' | 'amber' | 'green' | 'blue', string>;
+    };
+    mancala: {
+      title: string;
+      scoreLine: (p: number, ai: number, lvl: string) => string;
+      newMatch: string;
+      aiStore: string;
+      yourStore: string;
+      playAgain: string;
+      readyStatus: (lvl: string) => string;
+      winBanner: (p: number, ai: number) => string;
+      lossBanner: (ai: number, p: number) => string;
+      drawBanner: (p: number) => string;
+      aiPitLog: (pit: number) => string;
+      youPitLog: (pit: number) => string;
+      aiExtraTurn: string;
+      aiCaptured: (n: number) => string;
+      yourTurn: string;
+      youExtraTurn: string;
+      youCaptured: (n: number) => string;
+      aiThinking: string;
+    };
+    duel21: {
+      title: string;
+      scoreLine: (r: number, maxR: number, pWins: number, aiWins: number, lvl: string) => string;
+      newMatch: string;
+      aiTotalLabel: (score: number, revealed: boolean) => string;
+      yourTotalLabel: (score: number) => string;
+      hitBtn: string;
+      standBtn: string;
+      nextRoundBtn: string;
+      playAgain: string;
+      roundPush: string;
+      roundNaturalWin: string;
+      roundNaturalLoss: string;
+      readyPrompt: string;
+      roundStatus: (r: number, maxR: number, lvl: string) => string;
+      roundBustLoss: string;
+      roundAiBustWin: string;
+      roundScoreWin: (p: number, a: number) => string;
+      roundScoreLoss: (a: number, p: number) => string;
+      aiDrawing: string;
+      hitLog: (card: string) => string;
+      standLog: (score: number) => string;
+      matchWinBanner: (p: number, a: number) => string;
+      matchLossBanner: (a: number, p: number) => string;
+      matchDrawBanner: (p: number) => string;
+    };
   };
   connect: {
     title: string;
@@ -715,6 +814,28 @@ export interface UiTranslations {
     toLabel: string;
     openApp: (name: string) => string;
     builtInDescs: Record<'chatterchap' | 'janisland' | 'atomic-typing', string>;
+    testAllBtn: string;
+    testingAllBtn: string;
+    onlineLabel: string;
+    offlineLabel: string;
+    webSyncReady: string;
+    bridgeLive: string;
+    configureBtn: string;
+    configPanelTitle: string;
+    runnerTitle: string;
+    runnerDesc: string;
+    actionSendMsg: string;
+    actionCheckRank: string;
+    actionCheckStats: string;
+    actionInspectSite: string;
+    runHereBtn: string;
+    runningBtn: string;
+    askInChatBtn: string;
+    messageLabel: string;
+    messagePlaceholder: string;
+    queryLabel: string;
+    queryPlaceholder: string;
+    latestResultTitle: string;
   };
   family: {
     childActiveTitle: string;
@@ -767,6 +888,55 @@ export interface UiTranslations {
     upgradeThemeBtn: string;
     defaultFamilySuffix: string;
   };
+  atomicPsd: {
+    badge: string;
+    title: string;
+    subtitle: string;
+    disclaimer: string;
+    cloudSynced: string;
+    localSessionOnly: string;
+    passwordDrillTitle: string;
+    passwordStrengthLabel: string;
+    passwordWeak: string;
+    passwordFair: string;
+    passwordStrong: string;
+    passwordChecks: {
+      minLength8: string;
+      mixedCase: string;
+      numberOrSymbol: string;
+      notCommon: string;
+    };
+    emailVerifyNotice: string;
+    flagActionBtn: string;
+    flaggedToast: string;
+    autoSignalNotice: (summary: string) => string;
+    reportFormTitle: string;
+    areaLabel: string;
+    signalLabel: string;
+    severityLabel: string;
+    summaryLabel: string;
+    summaryPlaceholder: string;
+    evidenceLabel: string;
+    evidencePlaceholder: string;
+    submitBtn: string;
+    submittingBtn: string;
+    submittedOk: string;
+    queueTitle: string;
+    adminQueueBadge: string;
+    refreshBtn: string;
+    emptyReports: string;
+    statusLabel: string;
+    adminNotePlaceholder: string;
+    markSafeBtn: string;
+    confirmIssueBtn: string;
+    dismissBtn: string;
+    reviewedByLabel: string;
+    areas: Record<AtomicPsdSourceArea, string>;
+    signals: Record<AtomicPsdSignalType, string>;
+    severities: Record<AtomicPsdSeverity, string>;
+    statuses: Record<AtomicPsdStatus, string>;
+  };
+  models: Record<AmberfireModelId, { name: string; badge: string; desc: string }>;
 }
 
 export const EN_TRANSLATIONS: UiTranslations = {
@@ -820,13 +990,13 @@ export const EN_TRANSLATIONS: UiTranslations = {
     guest: 'Guest',
     guestSignIn: 'Guest · Sign In / Up',
     guestChatStatus: 'Guest Chat Mode · Conversations are saved',
-    settingsTooltip: 'Open VENEX AI Settings',
+    settingsTooltip: 'Open Amberfire Settings',
     openAccounts: 'Open Accounts',
     verifyBanner:
       'Account created! Check your email inbox for a verification link for cloud sync, or use Google sign-in anytime.',
     childBannerTitle: 'Child Mode Notice:',
     childBannerUnder18:
-      'You are under 18, so VENEX stays in safe Child Mode with playful mascot themes (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup) until you turn 18.',
+      'You are under 18, so Amberfire stays in safe Child Mode with playful mascot themes (AI Bunny, Jim, Spooder, Burrito Sanjitho, AtomBot, DinoByte, AstroPup) until you turn 18.',
     childBannerAdult:
       'Switch to Child Mode anytime for safe kid chats, mild roasts, and playful themes.',
     switchToChildMode: 'Switch to Child Mode',
@@ -844,15 +1014,20 @@ export const EN_TRANSLATIONS: UiTranslations = {
     workModeLabel: 'Work Mode',
     sponsorsLabel: 'Sponsors & ATAF Ecosystem:',
     youtubeLabel: 'YouTube:',
-    turn18Auto: 'Happy 18th Birthday! VENEX automatically upgraded your account to Adult Mode.',
+    turn18Auto: 'Happy 18th Birthday! Amberfire automatically upgraded your account to Adult Mode.',
     turn18Member: (name) =>
-      `${name} turned 18! Theme automatically upgraded to Obsidian Volt (Adult Mode).`,
+      `${name} turned 18! Theme automatically upgraded to Amberfire (Adult Mode).`,
     turn18Self:
       'Age check completed (18+)! Theme automatically upgraded from Child Mode to Adult Mode.',
-    idleSignedOutTitle: 'Signed out after 1 hour of inactivity:',
+    idleSignedOutTitle: 'Signed out after 15 minutes of inactivity:',
     idleSignedOutDesc:
-      'For your security, your session ended after 1 hour idle. Please sign back in to continue.',
+      'For your security, your session ended after 15 minutes idle. Please sign back in to continue.',
     signBackIn: 'Sign Back In',
+    modeSummary: {
+      child: 'Kid-Safe G-Rated AI · Models: AmberX & AmberV · Playful Mascot Themes',
+      adult: 'Adult Mode (18+) · Unfiltered Creative & Tech Access · Models: AmberX, AmberV, FireX & FireV',
+      work: 'Executive Work Mode (18+) · Structured Briefs, KPIs & Specs · All 4 Models + WorkVX',
+    },
   },
   moods: {
     happy: 'Happy',
@@ -869,22 +1044,22 @@ export const EN_TRANSLATIONS: UiTranslations = {
     workSubtitle: 'Structured executive answers with live web search',
     adultSubtitle: 'Adaptive AI companion with live Google Search',
     childModeTitle: (themeName) => `${themeName} Safe Chat`,
-    workModeTitle: 'VENEX Work Assistant',
+    workModeTitle: 'Amberfire Work Assistant',
     webSearchOn: 'Web Search On',
     webSearchOff: 'Web Search Off',
     clear: 'Clear',
-    heyUser: (name) => `Hey ${name}, I'm VENEX AI`,
+    heyUser: (name) => `Hey ${name}, I'm Amberfire`,
     childEmptyDesc: (themeName) =>
       `Hanging out in ${themeName} theme! Ask for stories, math help, or search the web safely.`,
     workEmptyDesc: 'Ready for executive summaries, drafts, math checks, and live web research.',
     adultEmptyDesc: 'Ask anything, solve math, search live web topics, or switch to Roast Studio and Games.',
     webSources: 'Web Sources',
     searchingThinking: 'Checking & searching the web...',
-    thinking: 'VENEX is thinking...',
+    thinking: 'Amberfire is thinking...',
     thinkingDeep: 'Reasoning deeply & cross-checking...',
     childPlaceholder: (themeName) => `Ask ${themeName}, try a math problem, or search the web...`,
-    workPlaceholder: 'Ask VENEX Work Assistant or search live info...',
-    adultPlaceholder: 'Message VENEX AI, ask math, or search the web...',
+    workPlaceholder: 'Ask Amberfire Work Assistant or search live info...',
+    adultPlaceholder: 'Message Amberfire, ask math, or search the web...',
     send: 'Send',
     prompts: {
       child: [
@@ -905,6 +1080,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     },
     savedBtn: (count) => `Saved (${count})`,
     newChat: 'New Chat',
+    modelLabel: 'Model:',
     thinkingLabel: 'Thinking:',
     quick: 'Quick',
     thinkLong: 'Think Long',
@@ -924,7 +1100,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     actPrefix: 'Act:',
     memoryBtn: (count) => `Memory (${count})`,
     canvasBtn: 'Canvas',
-    howActTitle: 'How should VENEX act?',
+    howActTitle: 'How should Amberfire act?',
     howActDesc: 'Pick a personality preset, write custom instructions, and toggle Quick, Think Long, or AI Council.',
     customRulePlaceholder:
       'Custom rule (optional): e.g., Act like a supportive coach, or reply in 3 short bullets...',
@@ -949,7 +1125,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     memoryClearAll: 'Clear All',
     memoryEmpty: 'No saved memories yet. Add a preference above or click Remember under any reply.',
     reasoningTrace: 'Reasoning Trace',
-    councilTitleBadge: 'VENEX AI Council',
+    councilTitleBadge: 'Amberfire AI Council',
     councilSpecialists: (count) => `${count} Specialists`,
     listen: 'Listen',
     stopAudio: 'Stop',
@@ -972,7 +1148,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     slashHint: 'Click or press Tab / Enter to apply',
     imageAttachedFallback: 'Analyze the attached image.',
     fileAttachedFallback: (name) => `Analyze the attached file: ${name}`,
-    rememberedInline: (fact) => `Remembered in VENEX Memory: "${fact}"`,
+    rememberedInline: (fact) => `Remembered in Amberfire Memory: "${fact}"`,
     sentLive: 'Sent Live',
     readyToSend: 'Ready to Send',
     synced: 'Synced',
@@ -994,11 +1170,11 @@ export const EN_TRANSLATIONS: UiTranslations = {
     errorSpeech: 'Could not play voice synthesis.',
   },
   canvas: {
-    title: 'VENEX Live Canvas',
+    title: 'Amberfire Live Canvas',
     livePreview: 'Live Preview',
     editCode: 'Edit Code',
     openCanvas: 'Open Canvas',
-    refinePlaceholder: 'Ask VENEX to update this canvas (e.g., add dark mode, sound, animation)...',
+    refinePlaceholder: 'Ask Amberfire to update this canvas (e.g., add dark mode, sound, animation)...',
     refineBtn: 'Refine',
     refining: 'Refining...',
     emptyCode: 'No HTML or SVG artifact loaded in Live Canvas yet.',
@@ -1013,6 +1189,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       display: 'Display & Sound',
       data: 'Account & Data',
     },
+    defaultModelTitle: 'Default AI Model',
     defaultThinkingSpeed: 'Default Thinking Speed',
     quickTitle: 'Quick',
     quickDesc: 'Instant answers with lowest latency.',
@@ -1027,20 +1204,20 @@ export const EN_TRANSLATIONS: UiTranslations = {
     exprExpressiveDesc: 'Warm & lively',
     exprMinimal: 'Calm / Minimal',
     exprMinimalDesc: 'No mood tags',
-    howVenexActs: 'How VENEX Acts',
+    howVenexActs: 'How Amberfire Acts',
     customInstructionPlaceholder:
       'Custom instruction (optional): e.g., Act like a friendly coach, keep answers brief...',
     liveWebSearchTitle: 'Live Web Search in Chat',
     liveWebSearchDesc: 'Automatically fetch live news, weather, scores & links.',
     appAiLanguageTitle: 'App & AI Language',
-    appAiLanguageDesc: 'Switches both the app labels and VENEX AI reply language.',
+    appAiLanguageDesc: 'Switches both the app labels and Amberfire reply language.',
     selectLanguageAria: 'Select Language',
     activeThemeLabel: (name) => `Active Theme: ${name}`,
     browseThemes: 'Browse Themes',
     showLiveClockTitle: 'Show Live Clock in Chat',
     showLiveClockDesc: 'Display current time and date in the AI Chat header.',
     dingTitle: 'AI Complete Notification Ding',
-    dingDesc: 'Play a soft chime when VENEX finishes generating replies, code, or briefs.',
+    dingDesc: 'Play a soft chime when Amberfire finishes generating replies, code, or briefs.',
     gameSoundsTitle: 'Game Sound Effects',
     gameSoundsDesc: 'Play synthesized sound cues for moves and wins in Games Arena.',
     reduceMotionTitle: 'Reduce Animations',
@@ -1067,13 +1244,40 @@ export const EN_TRANSLATIONS: UiTranslations = {
     resetDefaultsBtn: 'Reset Defaults',
     resetFeedback: 'All settings restored to defaults.',
   },
+  models: {
+    amberx: {
+      name: 'AmberX',
+      badge: 'Core',
+      desc: 'Fast, bright everyday answers across all themes.',
+    },
+    amberv: {
+      name: 'AmberV',
+      badge: 'Visual & Creative',
+      desc: 'Imaginative learning, stories & interactive Canvas.',
+    },
+    firex: {
+      name: 'FireX',
+      badge: 'Advanced',
+      desc: 'Sharper multi-step reasoning, coding & trade-offs.',
+    },
+    firev: {
+      name: 'FireV',
+      badge: 'Flagship',
+      desc: 'Deep multi-angle synthesis & high-precision analysis.',
+    },
+    workvx: {
+      name: 'WorkVX',
+      badge: 'Work Flagship',
+      desc: 'Executive briefs, specs, KPIs & strategy matrices.',
+    },
+  },
   auth: {
     title: 'Accounts & Age Verification',
     subtitle: 'Sign in with Google, create an account, or add up to 2 switchable accounts.',
     closeAria: 'Close account modal',
     guestActiveTitle: 'Guest Session Active',
     guestActiveDesc:
-      'Guests can chat freely with saved local history. Sign in or create a free VENEX AI account below to unlock Games, Code Studio, Roast Studio, Work Mode, Family Safety, and cloud sync.',
+      'Guests can chat freely with saved local history. Sign in or create a free Amberfire account below to unlock Games, Code Studio, Roast Studio, Work Mode, Family Safety, and cloud sync.',
     slotsTitle: 'Your 2 Account Slots',
     signOut: 'Sign Out',
     slotLabel: 'Slot',
@@ -1148,7 +1352,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     descs: {
       code: 'Generate any number of files in whatever language you type, with Quick, Think Long, or AI Council reasoning.',
       roasts: 'Pick your spice level from kid-safe silly jokes to savage comebacks and save favorites.',
-      games: 'Challenge VENEX AI in Battleship, Chess, Checkers, Reversi / Othello, Connect 4, and Tic-Tac-Toe.',
+      games: 'Challenge Amberfire in UNO, Mancala, 21 Card Duel, Battleship, Chess, Checkers, Reversi / Othello, Connect 4, and Tic-Tac-Toe.',
       work: 'Draft executive summaries, action plans, emails, and technical reviews in clean workspaces.',
       family: 'Create parent-managed family groups, lock Child Mode under 18, and set daily play limits.',
       connect: 'Already open for guests.',
@@ -1163,15 +1367,16 @@ export const EN_TRANSLATIONS: UiTranslations = {
     signInGenCode: 'Sign In to Generate Code',
     sampleRoastBadge: 'Sample Roast',
     signInRoast: 'Sign In to Roast',
-    gamesBubble: '"Ready for a challenge! Sign in to play Battleship, Chess, Checkers & more."',
+    gamesBubble: '"Ready for a challenge! Sign in to play UNO, Mancala, 21 Duel, Battleship, Chess & more."',
     gameTitles: {
       battleship: 'Tactical Battleship vs AI',
+      uno: 'UNO vs Amberfire',
       tictactoe: 'Difficulty-Scaled Tic-Tac-Toe',
-      chess: 'Full Chess vs VENEX AI',
+      chess: 'Full Chess vs Amberfire',
       connect4: 'Connect 4 Strategy Match',
     },
     gamesExtraDesc:
-      'Also includes Checkers and Reversi / Othello vs AI, sound effects, live reactions & match history.',
+      'Now includes UNO, Mancala, 21 Card Duel, Checkers, and Reversi / Othello vs AI with sound FX & match history.',
     signInPlay: 'Sign In to Play Games',
     workToolsTitle: 'Work Tools & Controls',
     workBullets: [
@@ -1193,11 +1398,11 @@ export const EN_TRANSLATIONS: UiTranslations = {
     signInFamily: 'Sign In to Create Family Group',
   },
   roast: {
-    title: 'VENEX Roast Studio',
+    title: 'Amberfire Roast Studio',
     childSub: 'Kid-Safe Silly Mode active — goofy, G-rated jokes only.',
     workSub: 'Workplace-safe office humor and light standup banter.',
     adultSub: 'Generate sharp, custom comedy roasts tuned to your spice level.',
-    targetLabel: 'Who or what should VENEX roast?',
+    targetLabel: 'Who or what should Amberfire roast?',
     targetChildPlaceholder: 'e.g., My messy backpack, burnt pancakes, or Jim',
     targetAdultPlaceholder: 'e.g., My friend Alex, Monday meetings, or my chess skills',
     contextLabel: 'Fun detail or context (optional)',
@@ -1220,7 +1425,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       'A parent in your Family Group temporarily turned off the roast generator for this child profile. Ask your parent in Family Safety to enable it.',
   },
   work: {
-    title: 'VENEX Work Mode',
+    title: 'Amberfire Work Mode',
     subtitle: 'Focused productivity tools with structured executive outputs.',
     outputSuffix: 'Output',
     emptyOutput: 'Select a Work tool, paste your notes or task, and generate a crisp output.',
@@ -1245,7 +1450,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       },
       priority: {
         label: 'Daily Prioritizer',
-        placeholder: 'List today’s tasks and deadlines; VENEX will rank them by impact...',
+        placeholder: 'List today’s tasks and deadlines; Amberfire will rank them by impact...',
       },
     },
   },
@@ -1272,13 +1477,13 @@ export const EN_TRANSLATIONS: UiTranslations = {
     atombot: 'Cobalt & crimson retro-science bot',
     dinobyte: 'Pixel forest dino & emerald arcade play',
     astropup: 'Deep-space pup & comet gold shine',
-    'obsidian-volt': 'Signature VENEX dark slate with red & blue precision',
-    'crimson-steel': 'Graphite titanium with sharp crimson focus',
-    'cobalt-editorial': 'Architectural newsprint & deep cobalt ink',
-    'executive-slate': 'High-clarity daylight workspace for deep focus',
+    amberfire: 'Signature volcanic obsidian with blazing amber & ember precision',
+    'crimson-steel': 'Smoked charcoal steel with blazing scarlet focus',
+    'amber-parchment': 'Sunlit ivory parchment & warm espresso contrast',
+    'executive-slate': 'Crisp warm daylight workspace built for deep focus',
   },
   code: {
-    title: 'VENEX Code Studio',
+    title: 'Amberfire Code Studio',
     subtitle: 'Ultra-fast streaming code generation, bug fixes, and live HTML preview.',
     generate: 'Generate Code',
     generating: 'Streaming code...',
@@ -1313,9 +1518,35 @@ export const EN_TRANSLATIONS: UiTranslations = {
       tests: 'Paste code to write unit tests for...',
     },
     errFileSize: 'Code file must be under 300 KB.',
+    modeSubtitles: {
+      child: 'Kid-Friendly Builder · Step-by-step HTML games, animations & beginner scripts.',
+      adult: 'Full-Stack Studio · Unrestricted multi-file apps, canvases, algorithms & APIs.',
+      work: 'Enterprise Engineering · Production modules, typed APIs, SQL schemas & unit tests.',
+    },
+    starterLabel: 'Mode Starters:',
+    starters: {
+      child: [
+        'Build a colorful 1-file HTML catcher game with a cheerful mascot.',
+        'Create a space quiz webpage with 5 fun astronomy questions.',
+        'Make an interactive bouncing rainbow particle canvas.',
+      ],
+      adult: [
+        'Build a 3-file Pomodoro & ambient synth web app in HTML, CSS, and JS.',
+        'Write a TypeScript rate-limiter utility with sliding window tests.',
+        'Create an interactive 2D physics particle sandbox in Canvas.',
+      ],
+      work: [
+        'Write a strict TypeScript webhook handler with HMAC verification and retries.',
+        'Design a PostgreSQL schema and Drizzle migration for multi-tenant audit logs.',
+        'Build a KPI executive dashboard HTML mockup with clean tabular metrics.',
+      ],
+    },
   },
   games: {
     names: {
+      uno: 'UNO',
+      mancala: 'Mancala',
+      duel21: '21 Card Duel',
       battleship: 'Battleship',
       chess: 'Chess',
       checkers: 'Checkers',
@@ -1334,17 +1565,17 @@ export const EN_TRANSLATIONS: UiTranslations = {
     blockedTitle: 'Blocked by Family Safety',
     blockedLimit: (mins) => `Daily game play limit (${mins} mins) reached for today.`,
     blockedParent: 'A parent paused this game on your child profile.',
-    tttTitle: 'Tic-Tac-Toe vs VENEX',
-    tttSub: (lvl) => `You are X · VENEX AI is O (${lvl} level)`,
+    tttTitle: 'Tic-Tac-Toe vs Amberfire',
+    tttSub: (lvl) => `You are X · Amberfire is O (${lvl} level)`,
     playAgain: 'Play Again',
-    tttWin: 'Victory! You outsmarted VENEX!',
-    tttLoss: 'VENEX AI took this round.',
+    tttWin: 'Victory! You outsmarted Amberfire!',
+    tttLoss: 'Amberfire took this round.',
     tttDraw: 'Draw game!',
-    chessTitle: 'Chess vs VENEX AI',
-    chessCalculating: 'VENEX is calculating...',
+    chessTitle: 'Chess vs Amberfire',
+    chessCalculating: 'Amberfire is calculating...',
     chessCheck: 'Check! Protect your King.',
     chessTurnYour: (lvl) => `Turn: Your Move (White) · ${lvl} level`,
-    chessTurnAi: (lvl) => `Turn: VENEX (Black) · ${lvl} level`,
+    chessTurnAi: (lvl) => `Turn: Amberfire (Black) · ${lvl} level`,
     timeOff: 'No Timer',
     drawBtn: 'Draw',
     resignBtn: 'Resign',
@@ -1352,43 +1583,43 @@ export const EN_TRANSLATIONS: UiTranslations = {
     newMatchBtn: 'New Match',
     youWhite: 'You (White)',
     choosePromo: 'Choose Promotion Piece',
-    chessWin: 'Checkmate! You defeated VENEX!',
-    chessLoss: 'Checkmate! VENEX AI wins.',
+    chessWin: 'Checkmate! You defeated Amberfire!',
+    chessLoss: 'Checkmate! Amberfire wins.',
     chessDraw: 'Draw by stalemate or insufficient material.',
     chessResigned: 'You resigned the match.',
-    chessDrawAgreed: 'Draw agreed! VENEX accepted your offer.',
+    chessDrawAgreed: 'Draw agreed! Amberfire accepted your offer.',
     chessDrawPrompt: 'Make at least 2 moves before offering a draw!',
     chessDrawAccepted: 'Well fought — I accept the draw!',
     chessDrawDeclined: 'Draw declined! I still see winning chances on the board.',
-    chessStartBanter: (lvl) => `You have White against VENEX (${lvl}). Good luck!`,
-    c4Title: 'Connect 4 vs VENEX',
-    c4Sub: (lvl) => `You are Blue · VENEX AI is Red (${lvl} level)`,
+    chessStartBanter: (lvl) => `You have White against Amberfire (${lvl}). Good luck!`,
+    c4Title: 'Connect 4 vs Amberfire',
+    c4Sub: (lvl) => `You are Blue · Amberfire is Red (${lvl} level)`,
     dropBtn: 'Drop',
     c4Win: 'Four in a row! You win!',
-    c4Loss: 'VENEX connected four!',
+    c4Loss: 'Amberfire connected four!',
     c4Draw: 'Board full — Draw!',
     c4StartBanter: (lvl) => `Connect 4 on ${lvl} level — drop a checker!`,
-    venexCorner: 'VENEX Corner',
+    venexCorner: "Amberfire's Corner",
     opponentCommentary: 'Opponent Commentary',
     scoreSheet: 'Score Sheet',
     movesCount: (n) => `${n} moves`,
     noMovesYet: 'No moves played yet.',
     recentMatches: 'Recent Matches',
-    noMatchesYet: 'Finish a match against VENEX to record history.',
+    noMatchesYet: 'Finish a match against Amberfire to record history.',
     results: {
       win: 'win',
       loss: 'loss',
       draw: 'draw',
     },
     battleship: {
-      title: 'Battleship vs VENEX AI',
+      title: 'Battleship vs Amberfire',
       setupDesc: (count) =>
         `Fleet Setup · Click a ship & place it on your 10×10 grid (${count}/5 placed)`,
-      aiLocking: 'VENEX AI is locking onto coordinates...',
+      aiLocking: 'Amberfire is locking onto coordinates...',
       yourSalvo: (acc, hits, total, lvl) =>
         `Your Salvo · Accuracy: ${acc}% (${hits}/${total} hits) · AI ${lvl}`,
       winDesc: (shots) => `Victory! Enemy fleet sunk in ${shots} shots.`,
-      lossDesc: 'Defeat! VENEX AI sunk your entire fleet.',
+      lossDesc: 'Defeat! Amberfire sunk your entire fleet.',
       horizontal: 'Horizontal',
       vertical: 'Vertical',
       randomize: 'Randomize',
@@ -1403,10 +1634,10 @@ export const EN_TRANSLATIONS: UiTranslations = {
       intactCount: (intact) => `Intact: ${intact}/5`,
       radarFeed: 'Radar Feed',
       winBanner: (shots, acc) => `Victory! Sunk all enemy ships in ${shots} shots (${acc}% accuracy).`,
-      lossBanner: 'Defeat! VENEX AI sunk all 5 of your ships.',
+      lossBanner: 'Defeat! Amberfire sunk all 5 of your ships.',
       playAgain: 'Play Again',
       initLog: 'Place or randomize your 5 warships, then launch the naval battle!',
-      resetLog: 'Arrange your fleet or click Launch Battle to take on VENEX AI!',
+      resetLog: 'Arrange your fleet or click Launch Battle to take on Amberfire!',
       battleStartLog: 'Battle stations! Fire at any coordinate in Enemy Waters.',
       readyStatus: (lvl) => `Battleship ready on ${lvl} level — deploy your fleet!`,
       deployedStatus: (lvl) => `Fleet deployed! Target an enemy square (AI ${lvl}).`,
@@ -1420,45 +1651,142 @@ export const EN_TRANSLATIONS: UiTranslations = {
       youFiredHit: (coord) => `You fired at ${coord} -> DIRECT HIT!`,
       youFiredMiss: (coord) => `You fired at ${coord} -> Splash (Miss)`,
       youFiredSunk: (coord, ship) => `You fired at ${coord} -> HIT & SUNK enemy ${ship}!`,
-      aiFiredHit: (coord) => `VENEX fired at ${coord} -> HIT YOUR SHIP!`,
-      aiFiredMiss: (coord) => `VENEX fired at ${coord} -> Missed`,
-      aiFiredSunk: (coord, ship) => `VENEX fired at ${coord} -> SUNK your ${ship}!`,
+      aiFiredHit: (coord) => `Amberfire fired at ${coord} -> HIT YOUR SHIP!`,
+      aiFiredMiss: (coord) => `Amberfire fired at ${coord} -> Missed`,
+      aiFiredSunk: (coord, ship) => `Amberfire fired at ${coord} -> SUNK your ${ship}!`,
     },
     checkers: {
-      title: 'Checkers vs VENEX AI',
-      aiPlanning: 'VENEX is planning a move...',
+      title: 'Checkers vs Amberfire',
+      aiPlanning: 'Amberfire is planning a move...',
       multiJump: 'Multi-jump chain! Keep jumping with the glowing piece.',
       forcedJump: 'Forced Jump Rule: Click a highlighted piece that has a capture!',
-      scoreLine: (p, ai, lvl) => `You (Crimson: ${p}) vs VENEX (Slate: ${ai}) · ${lvl} level`,
+      scoreLine: (p, ai, lvl) => `You (Crimson: ${p}) vs Amberfire (Slate: ${ai}) · ${lvl} level`,
       newMatch: 'New Match',
-      winBanner: 'Victory! You conquered VENEX in Checkers!',
-      lossBanner: 'VENEX AI took this Checkers match.',
+      winBanner: 'Victory! You conquered Amberfire in Checkers!',
+      lossBanner: 'Amberfire took this Checkers match.',
       playAgain: 'Play Again',
       readyStatus: (lvl) => `Checkers ready (AI ${lvl}). You play Crimson — jump when forced!`,
       doubleJumpStatus: 'Double jump available! Finish your capture chain.',
       forcedJumpStatus: 'A capture jump is available — choose a highlighted checker!',
     },
     reversi: {
-      title: 'Reversi / Othello vs VENEX',
-      aiFlanking: 'VENEX is flanking discs...',
-      scoreLine: (p, ai, legal) => `You (Dark: ${p}) vs VENEX (Light: ${ai}) · ${legal} legal moves`,
+      title: 'Reversi / Othello vs Amberfire',
+      aiFlanking: 'Amberfire is flanking discs...',
+      scoreLine: (p, ai, legal) => `You (Dark: ${p}) vs Amberfire (Light: ${ai}) · ${legal} legal moves`,
       newMatch: 'New Match',
       you: 'You',
-      venexAi: 'VENEX AI',
-      winBanner: (p, ai) => `Victory! You beat VENEX ${p}–${ai}!`,
-      lossBanner: (ai, p) => `VENEX AI won ${ai}–${p}.`,
+      venexAi: 'Amberfire',
+      winBanner: (p, ai) => `Victory! You beat Amberfire ${p}–${ai}!`,
+      lossBanner: (ai, p) => `Amberfire won ${ai}–${p}.`,
       drawBanner: (p) => `Draw! Tied at ${p} discs each.`,
       playAgain: 'Play Again',
       readyStatus: (lvl) => `Reversi / Othello ready (AI ${lvl}). Corners are gold!`,
-      aiPassedStatus: 'VENEX had no legal moves and passed back to you!',
-      youPassedStatus: 'You have no legal moves — VENEX goes again!',
-      aiNoMovesStatus: 'VENEX has no legal moves — your turn again!',
+      aiPassedStatus: 'Amberfire had no legal moves and passed back to you!',
+      youPassedStatus: 'You have no legal moves — Amberfire goes again!',
+      aiNoMovesStatus: 'Amberfire has no legal moves — your turn again!',
+    },
+    modeArenaNote: {
+      child: 'Kid-Safe Playroom · Cheerful AI encouragement & parental time limits active.',
+      adult: '18+ Arcade Rivalry · Full competitive banter & sharp AI tactics unlocked.',
+      work: 'Executive Break Arena · Crisp focus rounds with concise strategy callouts.',
+    },
+    uno: {
+      title: 'UNO vs Amberfire',
+      scoreLine: (p, ai, lvl) => `Your Hand: ${p} cards · Amberfire: ${ai} cards · AI ${lvl}`,
+      catchAiBtn: 'Catch Amberfire (+2)',
+      unoPrimedBtn: 'UNO! Armed',
+      unoBtn: 'Shout UNO!',
+      newMatch: 'New Match',
+      aiHandLabel: (count) => `Amberfire's Hand (${count} cards)`,
+      drawBtn: 'Draw Card',
+      activeColorLabel: 'Active Color',
+      winBanner: 'UNO Victory! You emptied your hand first!',
+      lossBanner: 'Amberfire emptied its hand first!',
+      yourTurn: 'Your Turn',
+      aiTurn: 'Amberfire Thinking...',
+      passTurnBtn: 'Pass Turn',
+      chooseColor: 'Choose Wild Color:',
+      yourHandLabel: (count) => `Your Hand (${count} cards) — click a glowing card to play`,
+      playAgain: 'Play Again',
+      startBanner: (lvl) => `UNO deal ready (${lvl} AI). Match color, number, or drop a Wild!`,
+      readyStatus: (lvl) => `UNO vs Amberfire ready on ${lvl} difficulty.`,
+      aiPassed: 'Deck & discard exhausted — Amberfire passed back to you.',
+      aiPlayedPenalty: (sym, n) => `Amberfire played ${sym}! You drew ${n} cards and Amberfire goes again.`,
+      aiSkippedYou: 'Amberfire skipped your turn and plays again!',
+      aiDrewAndPlayed: (color, sym) => `Amberfire drew and played ${color} ${sym}.`,
+      aiDrewPass: 'Amberfire drew a card and passed.',
+      aiForgotUnoHint: 'Amberfire dropped to 1 card and FORGOT to say UNO — hit Catch (+2)!',
+      aiPlayedCard: (color, sym) => `Amberfire played ${color} ${sym}.`,
+      caughtYouPenalty: '(Amberfire caught you forgetting UNO! +2 cards!)',
+      youPlayedPenalty: (sym, n) => `You played ${sym}! Amberfire drew ${n} cards — your turn again!`,
+      youSkippedAi: 'You skipped Amberfire — your turn again!',
+      youPlayedCard: (color, sym) => `You played ${color} ${sym}.`,
+      drewPlayableHint: 'Drew a playable card! Play it now or Pass Turn.',
+      drewNoMatch: 'Drew a card with no match — turn passes to Amberfire.',
+      passedTurn: 'You passed your turn.',
+      unoShouted: 'UNO shouted! Dropping to 1 card is protected.',
+      caughtAiBanner: 'Caught Amberfire forgetting UNO! Amberfire drew +2 penalty cards.',
+      aiActionLog: (s) => `Amberfire played ${s}.`,
+      youActionLog: (s) => `You played ${s}.`,
+      colors: {
+        red: 'Red',
+        amber: 'Yellow',
+        green: 'Green',
+        blue: 'Blue',
+      },
+    },
+    mancala: {
+      title: 'Mancala vs Amberfire',
+      scoreLine: (p, ai, lvl) => `Your Store: ${p} · Amberfire Store: ${ai} · AI ${lvl}`,
+      newMatch: 'New Match',
+      aiStore: 'Amberfire',
+      yourStore: 'You',
+      playAgain: 'Play Again',
+      readyStatus: (lvl) => `Mancala ready (${lvl} AI). Land in your Store for a free turn or capture opposite pits!`,
+      winBanner: (p, ai) => `Victory! You won Mancala ${p}–${ai}!`,
+      lossBanner: (ai, p) => `Amberfire won Mancala ${ai}–${p}.`,
+      drawBanner: (p) => `Mancala draw! Tied at ${p} stones each.`,
+      aiPitLog: (pit) => `Amberfire sowed from pit A${pit}.`,
+      youPitLog: (pit) => `You sowed from pit P${pit}.`,
+      aiExtraTurn: 'Amberfire landed in its Store and gets another turn!',
+      aiCaptured: (n) => `Amberfire captured ${n} stones! Your turn.`,
+      yourTurn: 'Your turn — choose any non-empty bottom pit.',
+      youExtraTurn: 'Free turn! You landed right in your Store — sow again!',
+      youCaptured: (n) => `Nice capture! +${n} stones into your Store.`,
+      aiThinking: 'Amberfire is counting pits...',
+    },
+    duel21: {
+      title: '21 Card Duel vs Amberfire',
+      scoreLine: (r, maxR, pWins, aiWins, lvl) => `Round ${r}/${maxR} · Score ${pWins}–${aiWins} · AI ${lvl}`,
+      newMatch: 'New Match',
+      aiTotalLabel: (score, revealed) =>
+        revealed ? `Amberfire Hand (Total: ${score})` : `Amberfire Hand (Showing: ${score} + ?)`,
+      yourTotalLabel: (score) => `Your Hand (Total: ${score})`,
+      hitBtn: 'Hit',
+      standBtn: 'Stand',
+      nextRoundBtn: 'Next Round',
+      playAgain: 'Play Again',
+      roundPush: 'Push! Tied 21 hand — no point awarded.',
+      roundNaturalWin: 'Natural 21! You take the round!',
+      roundNaturalLoss: 'Amberfire hit a natural 21!',
+      readyPrompt: 'Hit to draw another card, or Stand to hold your total.',
+      roundStatus: (r, maxR, lvl) => `21 Card Duel Round ${r}/${maxR} (${lvl} AI) — closest to 21 wins!`,
+      roundBustLoss: 'Over 21 — Bust! Amberfire takes the round.',
+      roundAiBustWin: 'Amberfire busted over 21! Round point to you!',
+      roundScoreWin: (p, a) => `You win the round (${p} vs ${a})!`,
+      roundScoreLoss: (a, p) => `Amberfire wins the round (${a} vs ${p}).`,
+      aiDrawing: 'Amberfire reveals hole card & draws...',
+      hitLog: (card) => `You drew ${card}.`,
+      standLog: (score) => `You stood on ${score}.`,
+      matchWinBanner: (p, a) => `Match Victory! You beat Amberfire ${p}–${a}!`,
+      matchLossBanner: (a, p) => `Amberfire won the duel ${a}–${p}.`,
+      matchDrawBanner: (p) => `Match tied ${p}–${p}!`,
     },
   },
   connect: {
     title: 'ATAF Connect & Website Links',
     subtitle:
-      'Link VENEX AI to ChatterChap, Janisland, Atomic Typing, or any website. Save contacts, synced ranks, and Bridge API URLs so cross-app commands run automatically.',
+      'Link Amberfire to ChatterChap, Janisland, Atomic Typing, or any website. Save contacts, synced ranks, and Bridge API URLs so cross-app commands run automatically.',
     cloudSynced: 'Cloud Synced',
     savedLocally: 'Saved Locally',
     addWebsite: 'Add Website',
@@ -1480,7 +1808,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       typing: 'Typing / Learning',
     },
     contactsOpt: 'Contacts (comma separated, optional)',
-    bridgeOpt: 'Live Bridge API URL (auto-defaults to /api/venex-bridge if blank)',
+    bridgeOpt: 'Optional Bridge API URL (only if site hosts /api/amber-bridge)',
     connectBtn: 'Connect Website',
     connected: 'Connected',
     paused: 'Paused',
@@ -1490,11 +1818,11 @@ export const EN_TRANSLATIONS: UiTranslations = {
     rankStatsLabel: 'Rank / Stats:',
     typingStatsLabel: 'Typing Stats:',
     profileNoteLabel: 'Profile Note:',
-    notSyncedYet: 'Not synced yet',
-    ready: 'Ready',
-    bridgeUrlLabel: 'Bridge URL:',
-    syncedLabel: 'Synced',
-    notSet: 'Not set',
+    notSyncedYet: 'Not set',
+    ready: 'Web Sync + Launch',
+    bridgeUrlLabel: 'Sync Mode:',
+    syncedLabel: 'Webhook',
+    notSet: 'Live Web + Launch',
     yourUsernameLabel: 'Your Username (starts ChatterChap texts)',
     yourHandleLabel: 'Your Handle / Player Name',
     textersLabel: 'Texters by Username (comma separated)',
@@ -1502,35 +1830,57 @@ export const EN_TRANSLATIONS: UiTranslations = {
     syncedRankLabel: 'Synced Champion Rank & Stats',
     syncedWpmLabel: 'Synced WPM, Accuracy & Lesson',
     syncedNoteLabel: 'Synced Profile Note / Status',
-    liveBridgeLabel: 'Live Bridge API URL',
-    useDefaultBridge: 'Use Default Bridge',
-    saveSync: 'Save Sync',
-    syncing: 'Syncing...',
-    syncedBtn: 'Synced',
-    doneBtn: 'Done',
-    syncContactsBtn: 'Sync & Contacts',
-    testLinkBtn: 'Test Link',
+    liveBridgeLabel: 'Optional Bridge Webhook URL',
+    useDefaultBridge: 'Fill /api/amber-bridge',
+    saveSync: 'Save & Sync',
+    syncing: 'Saving...',
+    syncedBtn: 'Saved',
+    doneBtn: 'Close',
+    syncContactsBtn: 'Configure',
+    testLinkBtn: 'Test',
     openBtn: 'Open',
-    outboxTitle: (count) => `Cross-Site Action Outbox (${count})`,
-    hideBridgeSpec: 'Hide JSON Spec',
-    showBridgeSpec: 'Live Bridge API Format',
+    outboxTitle: (count) => `Recent Cross-Site Actions (${count})`,
+    hideBridgeSpec: 'Hide Webhook Spec',
+    showBridgeSpec: 'Optional Bridge Webhook Format',
     bridgeSpecDesc:
-      'All ATAF sites default to /api/venex-bridge. Implement this POST handler for silent delivery & live rank reads:',
+      'Optional: If an ATAF site hosts a POST /api/amber-bridge webhook, Amberfire calls it automatically. Otherwise, Amberfire reads public site pages and builds instant one-click launch links:',
     emptyActions:
-      'No cross-site actions yet. Try asking VENEX AI in Chat: "your_username text ATAF on ChatterChap hey, wanna play?" or "Tell me rank of ATAF on Janisland".',
+      'No cross-site actions yet. Use the Quick Action Runner above or ask Amberfire in Chat.',
     fromLabel: 'From:',
     toLabel: 'To:',
     openApp: (name) => `Open ${name}`,
     builtInDescs: {
-      chatterchap: 'ATAF live chat app for messaging friends and channels.',
-      janisland: 'A Battle Story by ATAF — story quests, heroes, and champion hall.',
-      'atomic-typing': 'Type faster, speak smarter — WPM lessons, challenges, certificates.',
+      chatterchap: 'Real-time ATAF chat app for texting friends and rooms.',
+      janisland: 'A Fighting Saga by ATAF — story quests, heroes, and champion hall.',
+      'atomic-typing': 'Type faster, talk smarter — WPM lessons, challenges, and certificates.',
     },
+    testAllBtn: 'Test All Sites',
+    testingAllBtn: 'Testing...',
+    onlineLabel: 'Online',
+    offlineLabel: 'Unreachable',
+    webSyncReady: 'Web Sync Ready',
+    bridgeLive: 'Bridge 200 OK',
+    configureBtn: 'Configure',
+    configPanelTitle: 'App Configuration & Synced Profile',
+    runnerTitle: 'Quick Action Studio',
+    runnerDesc: 'Run live actions directly here — inspect sites, prepare ChatterChap messages, or check ranks.',
+    actionSendMsg: 'Send Message',
+    actionCheckRank: 'Check Rank',
+    actionCheckStats: 'Check Stats',
+    actionInspectSite: 'Inspect Live Site',
+    runHereBtn: 'Run Now',
+    runningBtn: 'Running...',
+    askInChatBtn: 'Run in AI Chat',
+    messageLabel: 'Message',
+    messagePlaceholder: 'Hey, want to play a round?',
+    queryLabel: 'Optional Details / Question',
+    queryPlaceholder: 'What is new on the homepage or leaderboard?',
+    latestResultTitle: 'Live Action Result',
   },
   family: {
     childActiveTitle: 'Child Safety Mode Active',
     childActiveDesc:
-      'Family Group controls are managed by an adult (18+). When you turn 18, VENEX will automatically upgrade your account and theme to Adult Mode.',
+      'Family Group controls are managed by an adult (18+). When you turn 18, Amberfire will automatically upgrade your account and theme to Adult Mode.',
     test18Title: 'Want to test the 18th birthday upgrade?',
     test18Desc: 'Simulates turning 18 and upgrades your account from kid themes to adult themes.',
     simulate18Btn: 'Simulate Turning 18',
@@ -1580,6 +1930,81 @@ export const EN_TRANSLATIONS: UiTranslations = {
     readyGrad18: 'Age 18 reached — ready for Adult Mode!',
     upgradeThemeBtn: 'Upgrade Theme',
     defaultFamilySuffix: 'Family',
+  },
+  atomicPsd: {
+    badge: 'Atomic PSD',
+    title: 'Atomic PSD · Primary Security Drill',
+    subtitle: 'Proactive safety monitoring, password strength checks, and Firebase-synced admin review.',
+    disclaimer:
+      'Signals are reviewed, not treated as automatic proof. Reports go to Firebase for admin review and never automatically ban accounts.',
+    cloudSynced: 'Firebase Synced',
+    localSessionOnly: 'Session Log (Sign in & verify email to send to Firebase)',
+    passwordDrillTitle: 'Atomic PSD Password Check',
+    passwordStrengthLabel: 'Strength:',
+    passwordWeak: 'Weak',
+    passwordFair: 'Fair',
+    passwordStrong: 'Strong',
+    passwordChecks: {
+      minLength8: '8+ characters',
+      mixedCase: 'Upper & lower case',
+      numberOrSymbol: 'Number or symbol',
+      notCommon: 'Not a common password',
+    },
+    emailVerifyNotice:
+      'Atomic PSD checks password strength and asks you to verify your email before syncing reports to Firebase.',
+    flagActionBtn: 'Report (Atomic PSD)',
+    flaggedToast: 'Safety report sent via Atomic PSD.',
+    autoSignalNotice: (summary) => `Atomic PSD logged a safety signal for review: ${summary}`,
+    reportFormTitle: 'Submit Safety or Security Report',
+    areaLabel: 'Area',
+    signalLabel: 'Signal Type',
+    severityLabel: 'Severity',
+    summaryLabel: 'What happened?',
+    summaryPlaceholder: 'Describe the safety issue, suspicious link, or unexpected behavior...',
+    evidenceLabel: 'Optional Context / Snippet',
+    evidencePlaceholder: 'Optional URL, message snippet, or steps to reproduce...',
+    submitBtn: 'Send Report to Firebase',
+    submittingBtn: 'Sending...',
+    submittedOk: 'Report logged to Firebase for review.',
+    queueTitle: 'Security Reports Log',
+    adminQueueBadge: 'Admin Review Queue',
+    refreshBtn: 'Refresh',
+    emptyReports: 'No Atomic PSD signals or reports logged yet.',
+    statusLabel: 'Status:',
+    adminNotePlaceholder: 'Optional admin review note...',
+    markSafeBtn: 'Reviewed Safe',
+    confirmIssueBtn: 'Confirm Issue',
+    dismissBtn: 'Dismiss',
+    reviewedByLabel: 'Reviewed by',
+    areas: {
+      auth: 'Accounts & Auth',
+      chat: 'AI Chat',
+      roast: 'Roast Studio',
+      work: 'Work Mode',
+      connect: 'ATAF Connect',
+      family: 'Family Safety',
+      manual: 'Manual Report',
+    },
+    signals: {
+      weak_password: 'Weak Password Drill',
+      unauthorized_access: 'Unauthorized Access Block',
+      rate_burst: 'Rapid Message Burst',
+      unsafe_prompt: 'Unsafe / Injection Prompt',
+      suspicious_link: 'Suspicious / Unencrypted Link',
+      child_safety: 'Child Safety Guard',
+      user_flag: 'User Safety Flag',
+    },
+    severities: {
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+    },
+    statuses: {
+      pending_review: 'Pending Review',
+      reviewed_safe: 'Reviewed Safe',
+      confirmed_issue: 'Confirmed Issue',
+      dismissed: 'Dismissed',
+    },
   },
 };
 
@@ -1635,6 +2060,10 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'Idioma',
       settings: 'Ajustes',
     },
+    app: {
+      idleSignedOutTitle: 'Sesión cerrada tras 15 minutos de inactividad:',
+      idleSignedOutDesc: 'Por tu seguridad, tu sesión terminó tras 15 minutos sin actividad. Vuelve a iniciar sesión para continuar.',
+    },
     chat: {
       childSubtitle: 'Compañero seguro para niños con búsqueda web en vivo',
       workSubtitle: 'Respuestas ejecutivas estructuradas con búsqueda web',
@@ -1642,17 +2071,17 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       webSearchOn: 'Búsqueda Web Activa',
       webSearchOff: 'Búsqueda Web Apagada',
       clear: 'Limpiar',
-      heyUser: (name) => `Hola ${name}, soy VENEX AI`,
+      heyUser: (name) => `Hola ${name}, soy Amberfire`,
       childEmptyDesc: (themeName) =>
         `¡Pasando el rato con el tema ${themeName}! Pide historias, ayuda con matemáticas o busca en la web.`,
       workEmptyDesc: 'Listo para resúmenes ejecutivos, cálculos y búsqueda web en vivo.',
       adultEmptyDesc: 'Pregunta lo que quieras, resuelve matemáticas, busca en la web o juega.',
       webSources: 'Fuentes Web',
       searchingThinking: 'Comprobando y buscando en la web...',
-      thinking: 'VENEX está pensando...',
+      thinking: 'Amberfire está pensando...',
       childPlaceholder: (themeName) => `Pregunta a ${themeName}, haz cálculos o busca en la web...`,
       workPlaceholder: 'Pregunta al Asistente de Trabajo o busca información en vivo...',
-      adultPlaceholder: 'Escribe a VENEX AI, haz cálculos o busca en la web...',
+      adultPlaceholder: 'Escribe a Amberfire, haz cálculos o busca en la web...',
       send: 'Enviar',
       prompts: {
         child: [
@@ -1673,11 +2102,11 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       },
     },
     roast: {
-      title: 'Estudio de Bromas VENEX',
+      title: 'Estudio de Bromas Amberfire',
       childSub: 'Modo infantil seguro activo: solo chistes divertidos para todo público.',
       workSub: 'Humor ligero y seguro para la oficina.',
       adultSub: 'Genera bromas ingeniosas personalizadas según el nivel de picante.',
-      targetLabel: '¿A quién o qué debería bromear VENEX?',
+      targetLabel: '¿A quién o qué debería bromear Amberfire?',
       contextLabel: 'Detalle divertido o contexto (opcional)',
       spiceLabel: 'Nivel de Picante',
       generate: 'Generar Broma',
@@ -1687,7 +2116,7 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       emptySaved: 'Tus bromas generadas aparecerán aquí para verlas de nuevo.',
     },
     work: {
-      title: 'Modo Trabajo VENEX',
+      title: 'Modo Trabajo Amberfire',
       subtitle: 'Herramientas de productividad con resultados ejecutivos claros.',
       outputSuffix: 'Resultado',
       emptyOutput: 'Elige una herramienta, pega tus notas y genera una respuesta clara.',
@@ -1697,7 +2126,7 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       title: 'Temas y Experiencia por Edad',
     },
     code: {
-      title: 'Estudio de Código VENEX',
+      title: 'Estudio de Código Amberfire',
       subtitle: 'Generación ultrarrápida de código en tiempo real y vista previa HTML.',
       generate: 'Generar Código',
       generating: 'Generando código...',
@@ -1727,6 +2156,10 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'Langue',
       settings: 'Paramètres',
     },
+    app: {
+      idleSignedOutTitle: 'Déconnecté après 15 minutes d’inactivité :',
+      idleSignedOutDesc: 'Pour votre sécurité, votre session s’est terminée après 15 minutes d’inactivité. Reconnectez-vous pour continuer.',
+    },
     chat: {
       childSubtitle: 'Compagnon adapté aux enfants avec recherche web en direct',
       workSubtitle: 'Réponses structurées pour le travail avec recherche web',
@@ -1734,17 +2167,17 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       webSearchOn: 'Recherche Web Activée',
       webSearchOff: 'Recherche Web Désactivée',
       clear: 'Effacer',
-      heyUser: (name) => `Salut ${name}, je suis VENEX AI`,
+      heyUser: (name) => `Salut ${name}, je suis Amberfire`,
       childEmptyDesc: (themeName) =>
         `En mode ${themeName} ! Demande des histoires, des maths ou cherche sur le web en sécurité.`,
       workEmptyDesc: 'Prêt pour vos synthèses, calculs et recherches web en direct.',
       adultEmptyDesc: 'Posez vos questions, faites des maths, cherchez sur le web ou jouez.',
       webSources: 'Sources Web',
       searchingThinking: 'Vérification et recherche web...',
-      thinking: 'VENEX réfléchit...',
+      thinking: 'Amberfire réfléchit...',
       childPlaceholder: (themeName) => `Demande à ${themeName}, calcule ou cherche sur le web...`,
       workPlaceholder: 'Demandez à l’Assistant Travail ou recherchez en direct...',
-      adultPlaceholder: 'Écrivez à VENEX AI, posez un calcul ou cherchez...',
+      adultPlaceholder: 'Écrivez à Amberfire, posez un calcul ou cherchez...',
       send: 'Envoyer',
       prompts: {
         child: [
@@ -1765,11 +2198,11 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       },
     },
     roast: {
-      title: 'Studio Clash VENEX',
+      title: 'Studio Clash Amberfire',
       childSub: 'Mode enfant sûr actif — blagues gentilles uniquement.',
       workSub: 'Humour de bureau léger et adapté au travail.',
       adultSub: 'Générez des vannes percutantes selon votre niveau.',
-      targetLabel: 'Qui ou quoi VENEX doit-il taquiner ?',
+      targetLabel: 'Qui ou quoi Amberfire doit-il taquiner ?',
       contextLabel: 'Détail amusant ou contexte (facultatif)',
       spiceLabel: 'Intensité',
       generate: 'Générer',
@@ -1779,7 +2212,7 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       emptySaved: 'Vos vannes générées apparaîtront ici.',
     },
     work: {
-      title: 'Mode Travail VENEX',
+      title: 'Mode Travail Amberfire',
       subtitle: 'Outils de productivité avec synthèses structurées.',
       outputSuffix: 'Résultat',
       emptyOutput: 'Choisissez un outil, collez vos notes et lancez la génération.',
@@ -1789,7 +2222,7 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       title: 'Thèmes et Expérience par Âge',
     },
     code: {
-      title: 'Studio Code VENEX',
+      title: 'Studio Code Amberfire',
       subtitle: 'Génération de code en streaming ultra-rapide et aperçu HTML en direct.',
       generate: 'Générer le Code',
       generating: 'Génération en cours...',
@@ -1819,14 +2252,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'Sprache',
       settings: 'Einstellungen',
     },
+    app: {
+      idleSignedOutTitle: 'Nach 15 Minuten Inaktivität abgemeldet:',
+      idleSignedOutDesc: 'Zu Ihrer Sicherheit wurde Ihre Sitzung nach 15 Minuten Inaktivität beendet. Bitte melden Sie sich erneut an.',
+    },
     chat: {
       webSearchOn: 'Websuche An',
       webSearchOff: 'Websuche Aus',
       clear: 'Leeren',
-      heyUser: (name) => `Hallo ${name}, ich bin VENEX AI`,
+      heyUser: (name) => `Hallo ${name}, ich bin Amberfire`,
       webSources: 'Webquellen',
       searchingThinking: 'Prüfe und suche im Web...',
-      thinking: 'VENEX denkt nach...',
+      thinking: 'Amberfire denkt nach...',
       send: 'Senden',
     },
   }),
@@ -1847,14 +2284,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'Idioma',
       settings: 'Configurações',
     },
+    app: {
+      idleSignedOutTitle: 'Desconectado após 15 minutos de inatividade:',
+      idleSignedOutDesc: 'Para sua segurança, sua sessão foi encerrada após 15 minutos inativo. Faça login novamente para continuar.',
+    },
     chat: {
       webSearchOn: 'Busca Web Ativa',
       webSearchOff: 'Busca Web Desativada',
       clear: 'Limpar',
-      heyUser: (name) => `Olá ${name}, eu sou o VENEX AI`,
+      heyUser: (name) => `Olá ${name}, eu sou o Amberfire`,
       webSources: 'Fontes da Web',
       searchingThinking: 'Verificando e buscando na web...',
-      thinking: 'VENEX está pensando...',
+      thinking: 'Amberfire está pensando...',
       send: 'Enviar',
     },
   }),
@@ -1875,14 +2316,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'Lingua',
       settings: 'Impostazioni',
     },
+    app: {
+      idleSignedOutTitle: 'Disconnesso dopo 15 minuti di inattività:',
+      idleSignedOutDesc: 'Per la tua sicurezza, la sessione è terminata dopo 15 minuti di inattività. Accedi di nuovo per continuare.',
+    },
     chat: {
       webSearchOn: 'Ricerca Web Attiva',
       webSearchOff: 'Ricerca Web Disattiva',
       clear: 'Cancella',
-      heyUser: (name) => `Ciao ${name}, sono VENEX AI`,
+      heyUser: (name) => `Ciao ${name}, sono Amberfire`,
       webSources: 'Fonti Web',
       searchingThinking: 'Controllo e cerco sul web...',
-      thinking: 'VENEX sta pensando...',
+      thinking: 'Amberfire sta pensando...',
       send: 'Invia',
     },
   }),
@@ -1903,14 +2348,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'भाषा',
       settings: 'सेटिंग्स',
     },
+    app: {
+      idleSignedOutTitle: '15 मिनट की निष्क्रियता के बाद लॉग आउट:',
+      idleSignedOutDesc: 'आपकी सुरक्षा के लिए, 15 मिनट निष्क्रिय रहने के बाद सत्र समाप्त हो गया। जारी रखने के लिए फिर से साइन इन करें।',
+    },
     chat: {
       webSearchOn: 'वेब खोज चालू',
       webSearchOff: 'वेब खोज बंद',
       clear: 'साफ़ करें',
-      heyUser: (name) => `नमस्ते ${name}, मैं VENEX AI हूँ`,
+      heyUser: (name) => `नमस्ते ${name}, मैं Amberfire हूँ`,
       webSources: 'वेब स्रोत',
       searchingThinking: 'जांच और वेब खोज जारी है...',
-      thinking: 'VENEX सोच रहा है...',
+      thinking: 'Amberfire सोच रहा है...',
       send: 'भेजें',
     },
   }),
@@ -1931,14 +2380,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: '言語',
       settings: '設定',
     },
+    app: {
+      idleSignedOutTitle: '15分間操作がなかったためログアウトしました:',
+      idleSignedOutDesc: 'セキュリティのため、15分間操作がなかったためセッションを終了しました。続行するには再ログインしてください。',
+    },
     chat: {
       webSearchOn: 'Web検索 オン',
       webSearchOff: 'Web検索 オフ',
       clear: 'クリア',
-      heyUser: (name) => `こんにちは ${name}さん、VENEX AIです`,
+      heyUser: (name) => `こんにちは ${name}さん、Amberfireです`,
       webSources: 'Webソース',
       searchingThinking: '確認・Web検索中...',
-      thinking: 'VENEXが考えています...',
+      thinking: 'Amberfireが考えています...',
       send: '送信',
     },
   }),
@@ -1959,14 +2412,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: '언어',
       settings: '설정',
     },
+    app: {
+      idleSignedOutTitle: '15분 동안 활동이 없어 로그아웃되었습니다:',
+      idleSignedOutDesc: '보안을 위해 15분 동안 활동이 없어 세션이 종료되었습니다. 계속하려면 다시 로그인하세요.',
+    },
     chat: {
       webSearchOn: '웹 검색 켜짐',
       webSearchOff: '웹 검색 꺼짐',
       clear: '지우기',
-      heyUser: (name) => `안녕하세요 ${name}님, VENEX AI입니다`,
+      heyUser: (name) => `안녕하세요 ${name}님, Amberfire입니다`,
       webSources: '웹 출처',
       searchingThinking: '확인 및 웹 검색 중...',
-      thinking: 'VENEX이 생각 중입니다...',
+      thinking: 'Amberfire가 생각 중입니다...',
       send: '보내기',
     },
   }),
@@ -1987,14 +2444,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: '语言',
       settings: '设置',
     },
+    app: {
+      idleSignedOutTitle: '闲置 15 分钟后已退出登录：',
+      idleSignedOutDesc: '为了您的账户安全，闲置 15 分钟后会话已结束，请重新登录以继续。',
+    },
     chat: {
       webSearchOn: '联网搜索已开启',
       webSearchOff: '联网搜索已关闭',
       clear: '清空',
-      heyUser: (name) => `你好 ${name}，我是 VENEX AI`,
+      heyUser: (name) => `你好 ${name}，我是 Amberfire`,
       webSources: '网页来源',
       searchingThinking: '正在判断并联网搜索...',
-      thinking: 'VENEX 正在思考...',
+      thinking: 'Amberfire 正在思考...',
       send: '发送',
     },
   }),
@@ -2015,14 +2476,18 @@ const TRANSLATIONS: Record<AppLanguage, UiTranslations> = {
       language: 'اللغة',
       settings: 'الإعدادات',
     },
+    app: {
+      idleSignedOutTitle: 'تم تسجيل الخروج بعد 15 دقيقة من الخمول:',
+      idleSignedOutDesc: 'لحمايتك، انتهت جلستك بعد 15 دقيقة من عدم النشاط. يرجى تسجيل الدخول مرة أخرى للمتابعة.',
+    },
     chat: {
       webSearchOn: 'بحث الويب مفعّل',
       webSearchOff: 'بحث الويب متوقف',
       clear: 'مسح',
-      heyUser: (name) => `مرحباً ${name}، أنا VENEX AI`,
+      heyUser: (name) => `مرحباً ${name}، أنا Amberfire`,
       webSources: 'مصادر الويب',
       searchingThinking: 'جارٍ التحقق والبحث على الويب...',
-      thinking: 'VENEX يفكر...',
+      thinking: 'Amberfire يفكر...',
       send: 'إرسال',
     },
   }),

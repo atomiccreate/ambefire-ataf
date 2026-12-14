@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
 import { ShieldCheck, UserPlus, Trash2, Lock, Unlock, Sparkles, Briefcase } from 'lucide-react';
-import { AppLanguage, FamilyGroup, FamilyMember, ThemeDefinition } from '../types';
+import {
+  AppLanguage,
+  AtomicPsdReport,
+  AtomicPsdSeverity,
+  AtomicPsdSignalType,
+  AtomicPsdSourceArea,
+  AtomicPsdStatus,
+  FamilyGroup,
+  FamilyMember,
+  ThemeDefinition,
+} from '../types';
 import {
   ADULT_THEMES,
   KID_THEMES,
@@ -11,6 +21,7 @@ import {
 } from '../themes';
 import { getTranslations } from '../i18n';
 import { MascotAvatar } from './Branding';
+import { AtomicPsdPanel } from './AtomicPsdPanel';
 
 interface FamilySafetyHubProps {
   theme: ThemeDefinition;
@@ -35,6 +46,21 @@ interface FamilySafetyHubProps {
   onPreviewChildProfile: (member: FamilyMember) => void;
   onSimulateTurn18: () => void;
   onOpenAuth: () => void;
+  isAtomicPsdAdmin: boolean;
+  securityReports: AtomicPsdReport[];
+  onSubmitSecurityReport: (input: {
+    sourceArea: AtomicPsdSourceArea;
+    signalType: AtomicPsdSignalType;
+    severity: AtomicPsdSeverity;
+    summary: string;
+    evidence: string;
+  }) => Promise<void>;
+  onReviewSecurityReport: (
+    reportId: string,
+    status: AtomicPsdStatus,
+    adminNote: string
+  ) => Promise<void>;
+  onRefreshSecurityReports: () => Promise<void>;
 }
 
 export function FamilySafetyHub({
@@ -53,6 +79,11 @@ export function FamilySafetyHub({
   onPreviewChildProfile,
   onSimulateTurn18,
   onOpenAuth,
+  isAtomicPsdAdmin,
+  securityReports,
+  onSubmitSecurityReport,
+  onReviewSecurityReport,
+  onRefreshSecurityReports,
 }: FamilySafetyHubProps) {
   const t = getTranslations(language);
   const [familyName, setFamilyName] = useState(`${userName} ${t.family.defaultFamilySuffix}`);
@@ -71,7 +102,7 @@ export function FamilySafetyHub({
     setMemberType(nextType);
     if (nextType === 'adult') {
       setMemberAge((prev) => (prev >= 18 ? prev : 25));
-      setMemberThemeId('obsidian-volt');
+      setMemberThemeId('amberfire');
       setDailyLimit(480);
     } else {
       setMemberAge((prev) => (prev < 18 ? prev : 10));
@@ -117,27 +148,41 @@ export function FamilySafetyHub({
 
   if (!isAdult) {
     return (
-      <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-8 max-w-2xl mx-auto space-y-4`}>
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="w-7 h-7 text-emerald-500 shrink-0" />
-          <div>
-            <h2 className="text-xl font-bold font-display">{t.family.childActiveTitle}</h2>
-            <p className={`text-sm ${theme.textSecondary}`}>{t.family.childActiveDesc}</p>
+      <div className="space-y-6">
+        <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-8 max-w-2xl mx-auto space-y-4`}>
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="w-7 h-7 text-emerald-500 shrink-0" />
+            <div>
+              <h2 className="text-xl font-bold font-display">{t.family.childActiveTitle}</h2>
+              <p className={`text-sm ${theme.textSecondary}`}>{t.family.childActiveDesc}</p>
+            </div>
+          </div>
+          <div className={`p-4 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}>
+            <div className="text-xs space-y-1">
+              <p className="font-semibold">{t.family.test18Title}</p>
+              <p className={theme.textSecondary}>{t.family.test18Desc}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onSimulateTurn18}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0"
+            >
+              {t.family.simulate18Btn}
+            </button>
           </div>
         </div>
-        <div className={`p-4 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}>
-          <div className="text-xs space-y-1">
-            <p className="font-semibold">{t.family.test18Title}</p>
-            <p className={theme.textSecondary}>{t.family.test18Desc}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onSimulateTurn18}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0"
-          >
-            {t.family.simulate18Btn}
-          </button>
-        </div>
+
+        <AtomicPsdPanel
+          theme={theme}
+          language={language}
+          isVerifiedCloudUser={isVerifiedCloudUser}
+          isAdmin={isAtomicPsdAdmin}
+          reports={securityReports}
+          onSubmitReport={onSubmitSecurityReport}
+          onReviewReport={onReviewSecurityReport}
+          onRefreshReports={onRefreshSecurityReports}
+          onOpenAuth={onOpenAuth}
+        />
       </div>
     );
   }
@@ -508,8 +553,8 @@ export function FamilySafetyHub({
                     </div>
 
                     {age >= 18 && member.mode === 'child' && (
-                      <div className="p-3 rounded-lg border border-blue-500/40 bg-blue-500/10 flex items-center justify-between text-xs">
-                        <span className="flex items-center gap-2 font-medium text-blue-400">
+                      <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-2 font-medium text-amber-400">
                           <Sparkles className="w-4 h-4" />
                           {t.family.readyGrad18}
                         </span>
@@ -518,13 +563,13 @@ export function FamilySafetyHub({
                           onClick={() =>
                             onUpdateMember(member.memberId, {
                               mode: 'adult',
-                              themeId: 'obsidian-volt',
+                              themeId: 'amberfire',
                               forceChildMode: false,
                               workModeBlocked: false,
                               graduatedAt18: true,
                             })
                           }
-                          className="px-3 py-1 rounded bg-blue-600 text-white font-semibold"
+                          className="px-3 py-1 rounded bg-[#EA580C] hover:bg-[#C2410C] text-white font-semibold"
                         >
                           {t.family.upgradeThemeBtn}
                         </button>
@@ -537,6 +582,19 @@ export function FamilySafetyHub({
           </div>
         </div>
       )}
+
+      {/* Atomic PSD · Primary Security Drill & Admin Review */}
+      <AtomicPsdPanel
+        theme={theme}
+        language={language}
+        isVerifiedCloudUser={isVerifiedCloudUser}
+        isAdmin={isAtomicPsdAdmin}
+        reports={securityReports}
+        onSubmitReport={onSubmitSecurityReport}
+        onReviewReport={onReviewSecurityReport}
+        onRefreshReports={onRefreshSecurityReports}
+        onOpenAuth={onOpenAuth}
+      />
     </div>
   );
 }
