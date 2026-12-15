@@ -343,7 +343,7 @@
         },
         "gameType": {
           "type": "string",
-          "enum": ["tictactoe", "chess", "connect4", "battleship", "checkers", "reversi", "uno", "mancala", "duel21"]
+          "enum": ["blackjack", "tictactoe", "chess", "connect4", "battleship", "checkers", "uno", "duel21"]
         },
         "level": {
           "type": "string",

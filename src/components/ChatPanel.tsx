@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Send,
   Globe,
@@ -28,10 +28,17 @@ import {
   Compass,
   Lightbulb,
   Flag,
+  Mic,
+  MicOff,
+  Download,
+  Palette,
+  Cpu,
+  Lock,
+  FileDown,
+  Coffee,
 } from 'lucide-react';
 import {
   AccountMode,
-  AiActStyle,
   AiBehaviorConfig,
   AiMood,
   AmberfireModelId,
@@ -49,7 +56,7 @@ import {
   ThemeDefinition,
   ThinkMode,
 } from '../types';
-import { getModelsForMode, resolveModelForMode } from '../models';
+import { resolveModelForMode } from '../models';
 import { scanAtomicPsdSignals } from '../utils/atomicPsd';
 import { normalizeSafeHttpUrl } from '../atafApps';
 import {
@@ -66,13 +73,40 @@ import {
 } from './Branding';
 import { RichMessage } from './RichMessage';
 import { LiveCanvasPanel } from './LiveCanvasPanel';
+import { downloadMarkdownAsPdf } from '../utils/pdf';
+import { getAiUserHeaders } from '../utils/userRateKey';
 import {
   deleteSavedChatFromFirestore,
   loadSavedChats,
   saveChatTurnToFirestore,
 } from '../firebase';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
-import { DEFAULT_APP_SETTINGS } from '../settings';
+
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  0: BrowserSpeechRecognitionAlternative;
+}
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: ArrayLike<BrowserSpeechRecognitionResult>;
+}
+interface BrowserSpeechRecognitionErrorEvent {
+  error: string;
+}
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((ev: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
 
 function LiveClock({ language, theme }: { language: AppLanguage; theme: ThemeDefinition }) {
   const [now, setNow] = useState(() => new Date());
@@ -108,14 +142,15 @@ interface ChatPanelProps {
   language: AppLanguage;
   storageKey: string;
   cloudUid: string | null;
+  isSignedIn?: boolean;
   settings: AppSettings;
   atafApps: ConnectedAtafApp[];
   pendingAtafPrompt?: { id: number; prompt: string } | null;
   onConsumePendingPrompt?: () => void;
   onRecordAtafActions: (actions: AtafActionRecord[]) => void;
   onOpenConnectHub: () => void;
-  onUpdateSettings: (next: AppSettings) => void;
-  onOpenSettings: () => void;
+  onUpdateSettings?: (next: AppSettings) => void;
+  onOpenSettings: (tab?: 'ai' | 'display' | 'workspace' | 'data') => void;
   clearChatsNonce: number;
   onLogActivityMinutes: (mins: number) => void;
   onLogAtomicPsdSignal?: (input: {
@@ -142,15 +177,6 @@ interface AttachedImage {
 
 const CHAT_STORAGE_PREFIX = 'vexel_ai_chats_v1_';
 const MEMORY_STORAGE_PREFIX = 'vexel_ai_memories_v1_';
-
-const PRESET_IDS: AiActStyle[] = [
-  'balanced',
-  'concise',
-  'expressive',
-  'teacher',
-  'creative',
-  'analyst',
-];
 
 const FOCUS_OPTIONS: ChatFocus[] = ['general', 'research', 'compare', 'code', 'study'];
 
@@ -291,13 +317,13 @@ export function ChatPanel({
   language,
   storageKey,
   cloudUid,
+  isSignedIn = true,
   settings,
   atafApps,
   pendingAtafPrompt,
   onConsumePendingPrompt,
   onRecordAtafActions,
   onOpenConnectHub,
-  onUpdateSettings,
   onOpenSettings,
   clearChatsNonce,
   onLogActivityMinutes,
@@ -318,18 +344,18 @@ export function ChatPanel({
   const [rememberedIds, setRememberedIds] = useState<Record<string, boolean>>({});
 
   const [showSavedDrawer, setShowSavedDrawer] = useState(false);
-  const [showBehaviorDrawer, setShowBehaviorDrawer] = useState(false);
   const [showMemoryDrawer, setShowMemoryDrawer] = useState(false);
 
   const [showCanvas, setShowCanvas] = useState(false);
   const [canvasCode, setCanvasCode] = useState('');
   const [canvasTitle, setCanvasTitle] = useState('');
 
-  const [focus, setFocus] = useState<ChatFocus>('general');
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
   const [researchStatus, setResearchStatus] = useState('');
   const [error, setError] = useState('');
+  const [aiRestSecs, setAiRestSecs] = useState(0);
   const [searchNotice, setSearchNotice] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(settings.defaultWebSearch);
@@ -346,28 +372,16 @@ export function ChatPanel({
   const [flaggedMsgIds, setFlaggedMsgIds] = useState<Record<string, boolean>>({});
 
   const thinkMode: ThinkMode = settings.defaultThinkMode;
+  const focus: ChatFocus = settings.defaultFocus || 'general';
   const behavior: AiBehaviorConfig = settings.behavior;
-  const availableModels = getModelsForMode(mode);
   const activeModel = resolveModelForMode(settings.defaultModel, mode);
-
-  const setActiveModel = (nextModel: AmberfireModelId) => {
-    onUpdateSettings({ ...settings, defaultModel: nextModel });
-  };
-
-  const setThinkMode = (nextMode: ThinkMode) => {
-    onUpdateSettings({ ...settings, defaultThinkMode: nextMode });
-  };
-
-  const setBehavior = (updater: AiBehaviorConfig | ((prev: AiBehaviorConfig) => AiBehaviorConfig)) => {
-    const nextBehavior = typeof updater === 'function' ? updater(settings.behavior) : updater;
-    onUpdateSettings({ ...settings, behavior: nextBehavior });
-  };
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recentSendTimesRef = useRef<number[]>([]);
 
   const langOpt = getLanguageOption(language);
@@ -377,6 +391,15 @@ export function ChatPanel({
   useEffect(() => {
     setWebSearchEnabled(settings.defaultWebSearch);
   }, [settings.defaultWebSearch]);
+
+  // Countdown timer when this user's AI requests trigger a high-demand rest
+  useEffect(() => {
+    if (aiRestSecs <= 0) return;
+    const timer = window.setInterval(() => {
+      setAiRestSecs((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [aiRestSecs]);
 
   // Clear local chats immediately if requested from Settings
   useEffect(() => {
@@ -453,7 +476,7 @@ export function ChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [input]);
 
-  // Clean up TTS playback on unmount
+  // Clean up TTS playback & voice recognition on unmount
   useEffect(() => {
     return () => {
       if (activeAudioRef.current) {
@@ -463,6 +486,8 @@ export function ChatPanel({
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
     };
   }, []);
 
@@ -512,11 +537,14 @@ export function ChatPanel({
     saveLocalMemories(storageKey, []);
   };
 
-  const handleOpenCanvas = (code: string, lang: string) => {
-    setCanvasCode(code);
-    setCanvasTitle(`${lang.toUpperCase()} · ${t.canvas.defaultTitle}`);
-    setShowCanvas(true);
-  };
+  const handleOpenCanvas = useCallback(
+    (code: string, lang: string) => {
+      setCanvasCode(code);
+      setCanvasTitle(`${lang.toUpperCase()} · ${t.canvas.defaultTitle}`);
+      setShowCanvas(true);
+    },
+    [t.canvas.defaultTitle]
+  );
 
   const handleNewChat = () => {
     if (loading) handleStop();
@@ -667,7 +695,7 @@ export function ChatPanel({
     try {
       const res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(storageKey),
         signal: controller.signal,
         body: JSON.stringify({
           message: trimmed,
@@ -687,23 +715,35 @@ export function ChatPanel({
           imageAttachment: imageSnapshot
             ? { mimeType: imageSnapshot.mimeType, data: imageSnapshot.data }
             : undefined,
-          atafApps: atafApps.map((a) => ({
-            id: a.id,
-            name: a.name,
-            url: a.url,
-            category: a.category,
-            description: a.description,
-            userHandle: a.userHandle,
-            contacts: a.contacts,
-            statsText: a.statsText,
-            bridgeUrl: a.bridgeUrl,
-            connected: a.connected,
-          })),
+          atafApps: isSignedIn
+            ? atafApps.map((a) => ({
+                id: a.id,
+                name: a.name,
+                url: a.url,
+                category: a.category,
+                description: a.description,
+                userHandle: a.userHandle,
+                contacts: a.contacts,
+                statsText: a.statsText,
+                bridgeUrl: a.bridgeUrl,
+                connected: a.connected,
+              }))
+            : [],
         }),
       });
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          retryAfterSec?: number;
+          aiRest?: boolean;
+        };
+        if (res.status === 429 || errData.aiRest) {
+          setAiRestSecs(Math.max(10, Number(errData.retryAfterSec) || 30));
+          throw new Error(
+            errData.error || t.chat.aiBreakBanner(Math.max(10, Number(errData.retryAfterSec) || 30))
+          );
+        }
         throw new Error(errData.error || 'Amberfire request failed.');
       }
 
@@ -752,6 +792,8 @@ export function ChatPanel({
         const bubbleTimestamp = formatLocalizedTime(new Date(), language);
         const decoder = new TextDecoder();
         let buffer = '';
+        let streamRafId: number | null = null;
+        let pendingFlush = false;
 
         const syncBubble = () => {
           finalAiMsg = {
@@ -777,72 +819,65 @@ export function ChatPanel({
           }
         };
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          let dirty = false;
+        const scheduleSyncBubble = () => {
+          pendingFlush = true;
+          if (streamRafId !== null) return;
+          streamRafId = window.requestAnimationFrame(() => {
+            streamRafId = null;
+            if (!pendingFlush) return;
+            pendingFlush = false;
+            syncBubble();
+          });
+        };
 
-          for (const line of lines) {
-            if (!line.startsWith('data: ')) continue;
-            const jsonStr = line.slice(6).trim();
-            if (!jsonStr) continue;
-            const payload = JSON.parse(jsonStr) as {
-              chunk?: string;
-              thought?: string;
-              status?: string;
-              done?: boolean;
-              model?: AmberfireModelId;
-              mood?: AiMood;
-              sources?: Array<{ title: string; uri: string }>;
-              atafActions?: AtafActionRecord[];
-              councilNotes?: CouncilNote[];
-              followUps?: string[];
-              searchFallbackNotice?: string;
-              error?: string;
-            };
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            let dirty = false;
 
-            if (payload.error) {
-              throw new Error(payload.error);
-            }
-            if (payload.model && t.models[payload.model]) {
-              responseModelId = payload.model;
-            }
-            if (payload.status) {
-              setResearchStatus(payload.status);
-            }
-            if (payload.searchFallbackNotice) {
-              setSearchNotice(payload.searchFallbackNotice);
-            }
-            if (payload.mood && payload.mood !== 'neutral') {
-              currentMood = payload.mood;
-            }
-            if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
-              finalAtafActions = payload.atafActions;
-            }
-            if (Array.isArray(payload.councilNotes) && payload.councilNotes.length > 0) {
-              finalCouncilNotes = payload.councilNotes;
-            }
-            if (Array.isArray(payload.followUps) && payload.followUps.length > 0) {
-              finalFollowUps = payload.followUps;
-            }
-            if (payload.thought) {
-              accumulatedThought += payload.thought;
-              dirty = true;
-            }
-            if (payload.chunk) {
-              setResearchStatus('');
-              accumulatedText += payload.chunk;
-              dirty = true;
-            }
+            for (const line of lines) {
+              if (!line.startsWith('data: ')) continue;
+              const jsonStr = line.slice(6).trim();
+              if (!jsonStr) continue;
+              const payload = JSON.parse(jsonStr) as {
+                chunk?: string;
+                thought?: string;
+                status?: string;
+                done?: boolean;
+                model?: AmberfireModelId;
+                mood?: AiMood;
+                sources?: Array<{ title: string; uri: string }>;
+                atafActions?: AtafActionRecord[];
+                councilNotes?: CouncilNote[];
+                followUps?: string[];
+                searchFallbackNotice?: string;
+                error?: string;
+                retryAfterSec?: number;
+                aiRest?: boolean;
+              };
 
-            if (payload.done) {
+              if (payload.error) {
+                if (payload.aiRest || payload.retryAfterSec) {
+                  setAiRestSecs(Math.max(10, Number(payload.retryAfterSec) || 25));
+                }
+                throw new Error(payload.error);
+              }
               if (payload.model && t.models[payload.model]) {
                 responseModelId = payload.model;
               }
-              finalSources = Array.isArray(payload.sources) ? payload.sources : finalSources;
+              if (payload.status) {
+                setResearchStatus(payload.status);
+              }
+              if (payload.searchFallbackNotice) {
+                setSearchNotice(payload.searchFallbackNotice);
+              }
+              if (payload.mood && payload.mood !== 'neutral') {
+                currentMood = payload.mood;
+              }
               if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
                 finalAtafActions = payload.atafActions;
               }
@@ -852,18 +887,53 @@ export function ChatPanel({
               if (Array.isArray(payload.followUps) && payload.followUps.length > 0) {
                 finalFollowUps = payload.followUps;
               }
-              if (payload.mood && payload.mood !== 'neutral') {
-                currentMood = payload.mood;
-              }
-              if (hasCreatedBubble || accumulatedText || finalAtafActions.length > 0) {
+              if (payload.thought) {
+                accumulatedThought += payload.thought;
                 dirty = true;
               }
+              if (payload.chunk) {
+                setResearchStatus('');
+                accumulatedText += payload.chunk;
+                dirty = true;
+              }
+
+              if (payload.done) {
+                if (payload.model && t.models[payload.model]) {
+                  responseModelId = payload.model;
+                }
+                finalSources = Array.isArray(payload.sources) ? payload.sources : finalSources;
+                if (Array.isArray(payload.atafActions) && payload.atafActions.length > 0) {
+                  finalAtafActions = payload.atafActions;
+                }
+                if (Array.isArray(payload.councilNotes) && payload.councilNotes.length > 0) {
+                  finalCouncilNotes = payload.councilNotes;
+                }
+                if (Array.isArray(payload.followUps) && payload.followUps.length > 0) {
+                  finalFollowUps = payload.followUps;
+                }
+                if (payload.mood && payload.mood !== 'neutral') {
+                  currentMood = payload.mood;
+                }
+                if (hasCreatedBubble || accumulatedText || finalAtafActions.length > 0) {
+                  dirty = true;
+                }
+              }
+            }
+
+            if (dirty) {
+              scheduleSyncBubble();
             }
           }
-
-          if (dirty) {
-            syncBubble();
+        } finally {
+          if (streamRafId !== null) {
+            window.cancelAnimationFrame(streamRafId);
+            streamRafId = null;
           }
+        }
+
+        if (pendingFlush) {
+          pendingFlush = false;
+          syncBubble();
         }
 
         if (hasCreatedBubble && finalAiMsg) {
@@ -940,6 +1010,10 @@ export function ChatPanel({
   ) => {
     const trimmed = textToSend.trim();
     if ((!trimmed && !attachment && !imageAttachment) || loading) return;
+    if (aiRestSecs > 0) {
+      setError(t.chat.aiBreakBanner(aiRestSecs));
+      return;
+    }
 
     // Inline /remember command support
     if (trimmed.toLowerCase().startsWith('/remember ')) {
@@ -1082,7 +1156,7 @@ export function ChatPanel({
     try {
       const res = await fetch('/api/ai/enhance-prompt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(storageKey),
         body: JSON.stringify({
           prompt: trimmed,
           mode,
@@ -1091,7 +1165,12 @@ export function ChatPanel({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || t.chat.errorEnhance);
+      if (!res.ok) {
+        if (res.status === 429 || data.aiRest) {
+          setAiRestSecs(Math.max(10, Number(data.retryAfterSec) || 25));
+        }
+        throw new Error(data.error || t.chat.errorEnhance);
+      }
       const enhancedText =
         (typeof data.enhancedPrompt === 'string' && data.enhancedPrompt.trim()) ||
         (typeof data.enhanced === 'string' && data.enhanced.trim()) ||
@@ -1128,7 +1207,7 @@ export function ChatPanel({
     try {
       const res = await fetch('/api/ai/tts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(storageKey),
         body: JSON.stringify({ text: msg.text, mode }),
       });
       if (res.ok) {
@@ -1165,37 +1244,106 @@ export function ChatPanel({
     void sendMessage(prompt, { overrideFocus: 'code' });
   };
 
+  const handleToggleVoice = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const speechWin = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const SpeechCtor = speechWin.SpeechRecognition || speechWin.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      setError(t.chat.voiceUnsupported);
+      return;
+    }
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = langOpt.locale || 'en-US';
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        let finalTranscript = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          if (res?.isFinal && res[0]?.transcript) {
+            finalTranscript += `${res[0].transcript} `;
+          }
+        }
+        const cleaned = finalTranscript.trim();
+        if (cleaned) {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${cleaned}` : cleaned));
+        }
+      };
+      rec.onerror = (ev) => {
+        setListening(false);
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          setError(t.chat.errorMicDenied);
+        } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+          setError(t.chat.errorTranscribe);
+        }
+      };
+      rec.onend = () => {
+        setListening(false);
+        recognitionRef.current = null;
+      };
+      recognitionRef.current = rec;
+      setError('');
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setError(t.chat.voiceUnsupported);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    if (messages.length === 0) return;
+    const headerLines = [
+      `# Amberfire Chat (${mode.toUpperCase()} · ${t.models[activeModel].name})`,
+      `Exported: ${new Date().toLocaleString()}`,
+      '',
+    ];
+    const bodyLines = messages.flatMap((m) => {
+      const modelName = m.modelId && t.models[m.modelId] ? t.models[m.modelId].name : t.models[activeModel].name;
+      const who = m.role === 'user' ? `**${userName}**` : `**Amberfire (${modelName})**`;
+      const lines = [`### ${who} — ${m.timestamp}`, '', m.text, ''];
+      if (m.sources && m.sources.length > 0) {
+        lines.push(`${t.chat.webSources}:`);
+        m.sources.forEach((s, idx) => {
+          lines.push(`${idx + 1}. [${s.title}](${s.uri})`);
+        });
+        lines.push('');
+      }
+      return lines;
+    });
+    const blob = new Blob([[...headerLines, ...bodyLines].join('\n')], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `amberfire-chat-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const slashQuery = input.startsWith('/') && !input.includes(' ') ? input.toLowerCase() : '';
   const slashOptions = [
-    { cmd: '/council', desc: t.chat.councilTitle },
-    { cmd: '/research', desc: t.chat.focuses.research },
-    { cmd: '/compare', desc: t.chat.focuses.compare },
-    { cmd: '/study', desc: t.chat.focuses.study },
-    { cmd: '/code', desc: t.chat.focuses.code },
     { cmd: '/canvas', desc: t.chat.canvasBtn },
     { cmd: '/remember ', desc: t.chat.memoryTitle },
-    { cmd: '/chatterchap', desc: t.connect.quickCmds.chatterchap('ATAF') },
-    { cmd: '/janisland', desc: t.connect.quickCmds.janisland },
+    ...(isSignedIn
+      ? [
+          { cmd: '/chatterchap', desc: t.connect.quickCmds.chatterchap('ATAF') },
+          { cmd: '/janisland', desc: t.connect.quickCmds.janisland },
+        ]
+      : []),
   ].filter((opt) => slashQuery && opt.cmd.startsWith(slashQuery));
 
   const applySlashCommand = (cmd: string) => {
-    if (cmd === '/council') {
-      setThinkMode('council');
-      setInput('');
-    } else if (cmd === '/research') {
-      setFocus('research');
-      setWebSearchEnabled(true);
-      setInput('');
-    } else if (cmd === '/compare') {
-      setFocus('compare');
-      setInput('');
-    } else if (cmd === '/study') {
-      setFocus('study');
-      setInput('');
-    } else if (cmd === '/code') {
-      setFocus('code');
-      setInput('');
-    } else if (cmd === '/canvas') {
+    if (cmd === '/canvas') {
       setShowCanvas((v) => !v);
       setInput('');
     } else if (cmd === '/chatterchap') {
@@ -1236,14 +1384,400 @@ export function ChatPanel({
   const hasCustomBehavior =
     behavior.style !== 'balanced' || behavior.customInstruction.trim().length > 0;
 
+  // Memoize rendered message list so typing in the composer does not re-render Markdown blocks
+  const renderedMessages = useMemo(
+    () =>
+      messages.map((msg, idx) => {
+        const isThoughtOpen = Boolean(openThoughtIds[msg.id]);
+        const isCouncilOpen = Boolean(openCouncilIds[msg.id]);
+        const followUps = msg.followUps && msg.followUps.length > 0 ? msg.followUps : null;
+
+        return (
+          <div key={msg.id} className="space-y-1.5">
+            <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div
+                className={`max-w-[92%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                  msg.role === 'user'
+                    ? `${theme.accentBg} text-white whitespace-pre-wrap`
+                    : `${theme.bgSubtle} border ${theme.border} ${theme.textPrimary}`
+                }`}
+              >
+                {msg.imageDataUrl && (
+                  <div className="mb-2.5">
+                    <img
+                      src={msg.imageDataUrl}
+                      alt="Uploaded visual context"
+                      className="max-h-56 rounded-lg border border-white/20 object-contain"
+                    />
+                  </div>
+                )}
+
+                {msg.role === 'model' && msg.thought && (
+                  <div className={`mb-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} overflow-hidden`}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenThoughtIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                      }
+                      className={`w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold ${theme.textSecondary} hover:opacity-100`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Brain className="w-3.5 h-3.5 text-indigo-400" />
+                        {t.chat.reasoningTrace}
+                      </span>
+                      {isThoughtOpen ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    {isThoughtOpen && (
+                      <div
+                        className={`px-3 py-2 border-t ${theme.border} text-xs whitespace-pre-wrap leading-relaxed ${theme.textSecondary}`}
+                      >
+                        {msg.thought}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {msg.role === 'model' && msg.councilNotes && msg.councilNotes.length > 0 && (
+                  <div className="mb-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/5 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenCouncilIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                      }
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold text-emerald-500"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5" />
+                        {t.chat.councilTitleBadge} · {t.chat.councilSpecialists(msg.councilNotes.length)}
+                      </span>
+                      {isCouncilOpen ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    {isCouncilOpen && (
+                      <div className="p-2.5 border-t border-emerald-500/25 grid grid-cols-1 md:grid-cols-3 gap-2">
+                        {msg.councilNotes.map((note, ni) => (
+                          <div
+                            key={`${note.role}-${ni}`}
+                            className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} text-[11px] space-y-1`}
+                          >
+                            <div className="font-bold font-display text-emerald-500">
+                              {note.role}
+                            </div>
+                            <p className={`leading-relaxed ${theme.textSecondary}`}>{note.keyPoint}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {msg.role === 'model' ? (
+                  <RichMessage
+                    text={msg.text}
+                    theme={theme}
+                    sources={msg.sources}
+                    language={language}
+                    onOpenCanvas={handleOpenCanvas}
+                  />
+                ) : (
+                  <p>{msg.text}</p>
+                )}
+
+                {msg.atafActions && msg.atafActions.length > 0 && (
+                  <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-2`}>
+                    {msg.atafActions.map((act) => {
+                      const safeLaunch = normalizeSafeHttpUrl(act.launchUrl);
+                      const statusLabel =
+                        act.status === 'sent_live'
+                          ? t.chat.sentLive
+                          : act.status === 'queued_handoff'
+                          ? t.chat.readyToSend
+                          : act.status === 'synced_read'
+                          ? t.chat.synced
+                          : t.chat.needsSync;
+                      const statusCls =
+                        act.status === 'sent_live' || act.status === 'synced_read'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                          : act.status === 'queued_handoff'
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                          : 'border-rose-500/40 bg-rose-500/10 text-rose-400';
+                      return (
+                        <div
+                          key={act.id}
+                          className={`rounded-lg border ${theme.border} ${theme.bgSurface} p-3 space-y-2 text-xs`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Link2 className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
+                              <span className="font-bold font-display">{act.appName}</span>
+                              <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusCls}`}>
+                                {statusLabel}
+                              </span>
+                            </div>
+                          </div>
+                          {act.actionType === 'send_message' && (
+                            <div className={`rounded border ${theme.border} ${theme.bgSubtle} px-2.5 py-2 space-y-1`}>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                                <span>
+                                  <span className={theme.textSecondary}>{t.chat.fromLabel}</span>{' '}
+                                  <span className="font-semibold">{act.sender || 'guest'}</span>
+                                </span>
+                                <span>
+                                  <span className={theme.textSecondary}>{t.chat.toLabel}</span>{' '}
+                                  <span className="font-semibold">{act.recipient || 'Friend'}</span>
+                                </span>
+                              </div>
+                              {act.payload && (
+                                <div className="font-medium break-words">
+                                  &ldquo;{act.payload}&rdquo;
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          <p className={theme.textSecondary}>{act.summary}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {safeLaunch && (
+                              <a
+                                href={safeLaunch}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`px-3 py-1.5 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1`}
+                              >
+                                {t.chat.openApp(act.appName)}
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            {act.payload && act.actionType === 'send_message' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(act.payload);
+                                  setCopiedAtafId(act.id);
+                                  window.setTimeout(() => {
+                                    setCopiedAtafId((curr) => (curr === act.id ? null : curr));
+                                  }, 1500);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
+                              >
+                                {copiedAtafId === act.id ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                {copiedAtafId === act.id ? t.common.copied : t.chat.copyText}
+                              </button>
+                            )}
+                            {isSignedIn && (
+                              <button
+                                type="button"
+                                onClick={onOpenConnectHub}
+                                className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
+                              >
+                                <Link2 className={`w-3 h-3 ${theme.accentText}`} />
+                                {t.chat.atafConnect}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {msg.sources && msg.sources.length > 0 && (
+                  <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-1.5`}>
+                    <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
+                      {t.chat.webSources} ({msg.sources.slice(0, 8).length})
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {msg.sources.slice(0, 8).map((src, i) => (
+                        <a
+                          key={`${src.uri}-${i}`}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`text-xs ${theme.accentText} hover:underline inline-flex items-center gap-1.5 truncate`}
+                        >
+                          <span className="font-mono text-[10px] opacity-75 shrink-0">[{i + 1}]</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{src.title}</span>
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-2 pt-1">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] opacity-65 font-mono tabular-nums">
+                      {msg.timestamp}
+                    </span>
+                    {msg.role === 'model' && msg.modelId && t.models[msg.modelId] && (
+                      <span className="text-[11px] opacity-70 font-medium">
+                        {t.models[msg.modelId].name}
+                      </span>
+                    )}
+                    {settings.expressionLevel !== 'minimal' &&
+                      msg.role === 'model' &&
+                      msg.mood &&
+                      msg.mood !== 'neutral' &&
+                      (() => {
+                        const moodMeta = getMoodMeta(msg.mood, language);
+                        return moodMeta ? (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-medium ${moodMeta.colorClass}`}
+                          >
+                            <ExpressionFaceIcon mood={msg.mood} className="w-3.5 h-3.5" />
+                            <span>{moodMeta.label}</span>
+                          </span>
+                        ) : null;
+                      })()}
+                  </div>
+                  {msg.role === 'model' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleSpeak(msg)}
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                          speakingMsgId === msg.id ? `${theme.accentText} border-amber-500/50` : theme.textSecondary
+                        } hover:opacity-100 inline-flex items-center gap-1`}
+                      >
+                        <Volume2 className="w-3 h-3" />
+                        {speakingMsgId === msg.id ? t.chat.stopAudio : t.chat.listen}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRememberMessage(msg)}
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                          rememberedIds[msg.id] ? 'text-amber-500 border-amber-500/40' : theme.textSecondary
+                        } hover:opacity-100 inline-flex items-center gap-1`}
+                      >
+                        <Bookmark className="w-3 h-3" />
+                        {rememberedIds[msg.id] ? t.chat.remembered : t.chat.remember}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg)}
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                      >
+                        {copiedMsgId === msg.id ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedMsgId === msg.id ? t.common.copied : t.common.copy}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadMarkdownAsPdf({
+                            content: msg.text,
+                          })
+                        }
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                        title={t.chat.downloadPdf}
+                      >
+                        <FileDown className="w-3 h-3" />
+                        PDF
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleFlagMessage(msg)}
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
+                          flaggedMsgIds[msg.id] ? 'text-red-400 border-red-500/40' : theme.textSecondary
+                        } hover:opacity-100 inline-flex items-center gap-1`}
+                        title={t.atomicPsd.flagActionBtn}
+                      >
+                        <Flag className="w-3 h-3" />
+                        {flaggedMsgIds[msg.id] ? t.atomicPsd.badge : t.atomicPsd.flagActionBtn}
+                      </button>
+
+                      {idx === lastModelMsgIndex && !loading && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerate()}
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          {t.common.retry}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {idx === lastModelMsgIndex && !loading && (
+              <div className="flex flex-wrap items-center gap-2 pl-1">
+                {(followUps
+                  ? followUps.map((q) => ({ label: q, prompt: q, isSmart: true }))
+                  : [
+                      { label: t.chat.simpler, prompt: t.chat.simplerPrompt, isSmart: false },
+                      { label: t.chat.goDeeper, prompt: t.chat.goDeeperPrompt, isSmart: false },
+                      {
+                        label: t.chat.makeTableCode,
+                        prompt: t.chat.makeTableCodePrompt,
+                        isSmart: false,
+                      },
+                    ]
+                ).map((action) => (
+                  <button
+                    key={action.label}
+                    type="button"
+                    onClick={() => void sendMessage(action.prompt)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 transition-opacity inline-flex items-center gap-1.5`}
+                  >
+                    {action.isSmart && <Lightbulb className="w-3 h-3 text-amber-400 shrink-0" />}
+                    <span>{action.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      messages,
+      theme,
+      language,
+      openThoughtIds,
+      openCouncilIds,
+      copiedMsgId,
+      copiedAtafId,
+      speakingMsgId,
+      rememberedIds,
+      flaggedMsgIds,
+      settings.expressionLevel,
+      loading,
+      lastModelMsgIndex,
+      t,
+      isSignedIn,
+      handleOpenCanvas,
+      onOpenConnectHub,
+    ]
+  );
+
   return (
     <div className={showCanvas ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch' : 'block'}>
       <div
         className={`${
           showCanvas ? 'lg:col-span-7' : 'w-full'
-        } rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col h-[700px] min-w-0`}
+        } rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col min-h-[760px] h-[calc(100vh-14.5rem)] max-h-[1080px] min-w-0`}
       >
-        {/* Chat Header: Title, Live Clock & Saved Sessions */}
+        {/* Chat Header: Title, Live Clock, Export & Saved Sessions */}
         <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b ${theme.border}`}>
           <div className="flex items-center gap-3 min-w-0">
             {mode === 'child' ? (
@@ -1279,11 +1813,21 @@ export function ChatPanel({
           <div className="flex flex-wrap items-center gap-2">
             {settings.showChatClock && <LiveClock language={language} theme={theme} />}
 
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t.chat.exportChat}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setShowSavedDrawer((v) => !v);
-                setShowBehaviorDrawer(false);
                 setShowMemoryDrawer(false);
               }}
               className={`px-3 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${
@@ -1305,102 +1849,93 @@ export function ChatPanel({
           </div>
         </div>
 
-        {/* Dedicated AI Controls Bar: Thinking 3-Mode, Focus Lens, Act As, Memory, Canvas, Web Search & Settings */}
+        {/* Dedicated AI Controls Bar: Thinking 3-Mode, Focus Lens, Memory, Canvas, Web Search & Settings Forwarding */}
         <div className={`px-5 py-2.5 border-b ${theme.border} ${theme.bgSubtle} space-y-2`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-                {t.chat.modelLabel}
-              </span>
-              <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface}`}>
-                {availableModels.map((m) => {
-                  const active = activeModel === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setActiveModel(m.id)}
-                      title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
-                      className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        active
-                          ? `${theme.accentBg} text-white`
-                          : `${theme.textSecondary} hover:opacity-100`
-                      }`}
-                    >
-                      {t.models[m.id].name}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-                {t.chat.thinkingLabel}
-              </span>
-              <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface}`}>
+              {isSignedIn && (
                 <button
                   type="button"
-                  onClick={() => setThinkMode('fast')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                  onClick={() => onOpenSettings('ai')}
+                  title={t.chat.settingsForwardBtn}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+                >
+                  <Cpu className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  <span>
+                    {t.chat.modelLabel}: {t.models[activeModel].name}
+                  </span>
+                </button>
+              )}
+
+              <span className={`text-[11px] font-semibold uppercase tracking-wide inline-flex items-center gap-1 ${theme.textSecondary}`}>
+                <Lock className="w-3 h-3 opacity-75" />
+                {t.chat.thinkingLabel}
+              </span>
+              <button
+                type="button"
+                disabled={!isSignedIn}
+                onClick={() => {
+                  if (isSignedIn) onOpenSettings('ai');
+                }}
+                title={isSignedIn ? t.chat.lockedInSettings : t.chat.lockedSignIn}
+                className={`flex items-center gap-1 p-0.5 rounded-lg border ${theme.border} ${theme.bgSurface} ${
+                  isSignedIn ? 'hover:opacity-95 cursor-pointer' : 'opacity-75 cursor-not-allowed'
+                }`}
+              >
+                <span
+                  className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                     thinkMode === 'fast'
                       ? `${theme.accentBg} text-white`
-                      : `${theme.textSecondary} hover:opacity-100`
+                      : `${theme.textSecondary} opacity-65`
                   }`}
-                  title={t.chat.quickTitle}
                 >
                   <Zap className="w-3.5 h-3.5" />
                   {t.chat.quick}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setThinkMode('deep')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                </span>
+                <span
+                  className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                     thinkMode === 'deep'
                       ? 'bg-indigo-600 text-white'
-                      : `${theme.textSecondary} hover:opacity-100`
+                      : `${theme.textSecondary} opacity-65`
                   }`}
-                  title={t.chat.thinkLongTitle}
                 >
                   <Brain className="w-3.5 h-3.5" />
                   {t.chat.thinkLong}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setThinkMode('council')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                </span>
+                <span
+                  className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                     thinkMode === 'council'
                       ? 'bg-emerald-600 text-white'
-                      : `${theme.textSecondary} hover:opacity-100`
+                      : `${theme.textSecondary} opacity-65`
                   }`}
-                  title={t.chat.councilTitle}
                 >
                   <Users className="w-3.5 h-3.5" />
                   {t.chat.council}
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowBehaviorDrawer((v) => !v);
-                  setShowSavedDrawer(false);
-                  setShowMemoryDrawer(false);
-                }}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                  showBehaviorDrawer || hasCustomBehavior
-                    ? `${theme.accentBg} text-white border-transparent`
-                    : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                {hasCustomBehavior ? `${t.chat.actPrefix} ${activePresetLabel}` : t.chat.actAs}
+                </span>
+                <Lock className={`w-3 h-3 mx-1.5 shrink-0 ${theme.textSecondary}`} />
               </button>
+
+              {isSignedIn && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings('ai')}
+                  title={t.chat.settingsForwardBtn}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    hasCustomBehavior
+                      ? `${theme.accentBg} text-white border-transparent`
+                      : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  {hasCustomBehavior ? `${t.chat.actPrefix} ${activePresetLabel}` : t.chat.actAs}
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => {
                   setShowMemoryDrawer((v) => !v);
                   setShowSavedDrawer(false);
-                  setShowBehaviorDrawer(false);
                 }}
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   showMemoryDrawer || memories.length > 0
@@ -1439,108 +1974,62 @@ export function ChatPanel({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap shrink-0`}
-            >
-              <Settings className={`w-3.5 h-3.5 ${theme.accentText}`} />
-              {t.nav.settings}
-            </button>
+            {isSignedIn && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings('display')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap`}
+                >
+                  <Palette className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  {t.nav.themes}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings('ai')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} hover:opacity-90 flex items-center gap-1.5 whitespace-nowrap`}
+                >
+                  <Settings className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  {t.nav.settings}
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Focus Lens Selector */}
+          {/* Locked Focus Lens Display (Configured in Settings) */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={`text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1 mr-1 ${theme.textSecondary}`}>
               <Compass className={`w-3 h-3 ${theme.accentText}`} />
+              <Lock className="w-3 h-3 opacity-75" />
               {t.chat.focusLabel}
             </span>
-            {FOCUS_OPTIONS.map((fOpt) => (
-              <button
-                key={fOpt}
-                type="button"
-                onClick={() => setFocus(fOpt)}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
-                  focus === fOpt
-                    ? `${theme.accentBg} text-white border-transparent`
-                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100`
-                }`}
-              >
-                {t.chat.focuses[fOpt]}
-              </button>
-            ))}
+            <button
+              type="button"
+              disabled={!isSignedIn}
+              onClick={() => {
+                if (isSignedIn) onOpenSettings('ai');
+              }}
+              title={isSignedIn ? t.chat.lockedInSettings : t.chat.lockedSignIn}
+              className={`flex flex-wrap items-center gap-1.5 ${
+                isSignedIn ? 'cursor-pointer hover:opacity-95' : 'opacity-75 cursor-not-allowed'
+              }`}
+            >
+              {FOCUS_OPTIONS.map((fOpt) => (
+                <span
+                  key={fOpt}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border inline-flex items-center gap-1 whitespace-nowrap ${
+                    focus === fOpt
+                      ? `${theme.accentBg} text-white border-transparent`
+                      : `${theme.border} ${theme.bgSurface} ${theme.textSecondary} opacity-65`
+                  }`}
+                >
+                  {t.chat.focuses[fOpt]}
+                  {focus === fOpt && <Lock className="w-2.5 h-2.5 opacity-90" />}
+                </span>
+              ))}
+            </button>
           </div>
         </div>
-
-        {/* AI Behavior Drawer */}
-        {showBehaviorDrawer && (
-          <div className={`px-5 py-4 border-b ${theme.border} ${theme.bgSubtle} space-y-3`}>
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-bold font-display">{t.chat.howActTitle}</h3>
-                <p className={`text-[11px] ${theme.textSecondary}`}>{t.chat.howActDesc}</p>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {hasCustomBehavior && (
-                  <button
-                    type="button"
-                    onClick={() => setBehavior(DEFAULT_APP_SETTINGS.behavior)}
-                    className={`text-xs font-medium ${theme.accentText} hover:underline`}
-                  >
-                    {t.common.reset}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowBehaviorDrawer(false)}
-                  className={`text-xs ${theme.textSecondary} hover:opacity-100`}
-                >
-                  {t.common.close}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-              {PRESET_IDS.map((presetId) => {
-                const preset = t.chat.presets[presetId];
-                return (
-                  <button
-                    key={presetId}
-                    type="button"
-                    onClick={() => setBehavior((prev) => ({ ...prev, style: presetId }))}
-                    className={`p-2 rounded-lg border text-left transition-colors ${
-                      behavior.style === presetId
-                        ? `${theme.accentBg} text-white border-transparent`
-                        : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
-                    }`}
-                  >
-                    <div className="text-xs font-semibold truncate">{preset.label}</div>
-                    <div
-                      className={`text-[10px] line-clamp-2 ${
-                        behavior.style === presetId ? 'text-white/85' : theme.textSecondary
-                      }`}
-                    >
-                      {preset.hint}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                maxLength={400}
-                value={behavior.customInstruction}
-                onChange={(e) =>
-                  setBehavior((prev) => ({ ...prev, customInstruction: e.target.value }))
-                }
-                placeholder={t.chat.customRulePlaceholder}
-                className={`flex-1 px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500`}
-              />
-            </div>
-          </div>
-        )}
 
         {/* Persistent Memory Bank Drawer */}
         {showMemoryDrawer && (
@@ -1682,7 +2171,7 @@ export function ChatPanel({
         {/* Messages Area */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-4">
               {mode === 'child' ? (
                 <MascotAvatar theme={theme} sizeClass="w-20 h-20" />
               ) : (
@@ -1712,353 +2201,7 @@ export function ChatPanel({
               </div>
             </div>
           ) : (
-            messages.map((msg, idx) => {
-              const isThoughtOpen = Boolean(openThoughtIds[msg.id]);
-              const isCouncilOpen = Boolean(openCouncilIds[msg.id]);
-              const followUps = msg.followUps && msg.followUps.length > 0 ? msg.followUps : null;
-
-              return (
-                <div key={msg.id} className="space-y-1.5">
-                  <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                    <div
-                      className={`max-w-[88%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
-                        msg.role === 'user'
-                          ? `${theme.accentBg} text-white whitespace-pre-wrap`
-                          : `${theme.bgSubtle} border ${theme.border} ${theme.textPrimary}`
-                      }`}
-                    >
-                      {msg.imageDataUrl && (
-                        <div className="mb-2.5">
-                          <img
-                            src={msg.imageDataUrl}
-                            alt="Uploaded visual context"
-                            className="max-h-56 rounded-lg border border-white/20 object-contain"
-                          />
-                        </div>
-                      )}
-
-                      {/* Reasoning Trace Collapsible */}
-                      {msg.role === 'model' && msg.thought && (
-                        <div className={`mb-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} overflow-hidden`}>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenThoughtIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                            }
-                            className={`w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold ${theme.textSecondary} hover:opacity-100`}
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              <Brain className="w-3.5 h-3.5 text-indigo-400" />
-                              {t.chat.reasoningTrace}
-                            </span>
-                            {isThoughtOpen ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {isThoughtOpen && (
-                            <div
-                              className={`px-3 py-2 border-t ${theme.border} text-xs whitespace-pre-wrap leading-relaxed ${theme.textSecondary}`}
-                            >
-                              {msg.thought}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* 3-Specialist AI Council Drawer */}
-                      {msg.role === 'model' && msg.councilNotes && msg.councilNotes.length > 0 && (
-                        <div className={`mb-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/5 overflow-hidden`}>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenCouncilIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                            }
-                            className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold text-emerald-500"
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              <Users className="w-3.5 h-3.5" />
-                              {t.chat.councilTitleBadge} · {t.chat.councilSpecialists(msg.councilNotes.length)}
-                            </span>
-                            {isCouncilOpen ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {isCouncilOpen && (
-                            <div className={`p-2.5 border-t border-emerald-500/25 grid grid-cols-1 md:grid-cols-3 gap-2`}>
-                              {msg.councilNotes.map((note, ni) => (
-                                <div
-                                  key={`${note.role}-${ni}`}
-                                  className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSurface} text-[11px] space-y-1`}
-                                >
-                                  <div className="font-bold font-display text-emerald-500">
-                                    {note.role}
-                                  </div>
-                                  <p className={`leading-relaxed ${theme.textSecondary}`}>{note.keyPoint}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {msg.role === 'model' ? (
-                        <RichMessage
-                          text={msg.text}
-                          theme={theme}
-                          sources={msg.sources}
-                          language={language}
-                          onOpenCanvas={handleOpenCanvas}
-                        />
-                      ) : (
-                        <p>{msg.text}</p>
-                      )}
-
-                      {msg.atafActions && msg.atafActions.length > 0 && (
-                        <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-2`}>
-                          {msg.atafActions.map((act) => {
-                            const safeLaunch = normalizeSafeHttpUrl(act.launchUrl);
-                            const statusLabel =
-                              act.status === 'sent_live'
-                                ? t.chat.sentLive
-                                : act.status === 'queued_handoff'
-                                ? t.chat.readyToSend
-                                : act.status === 'synced_read'
-                                ? t.chat.synced
-                                : t.chat.needsSync;
-                            const statusCls =
-                              act.status === 'sent_live' || act.status === 'synced_read'
-                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                                : act.status === 'queued_handoff'
-                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                                : 'border-rose-500/40 bg-rose-500/10 text-rose-400';
-                            return (
-                              <div
-                                key={act.id}
-                                className={`rounded-lg border ${theme.border} ${theme.bgSurface} p-3 space-y-2 text-xs`}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2">
-                                    <Link2 className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
-                                    <span className="font-bold font-display">{act.appName}</span>
-                                    <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusCls}`}>
-                                      {statusLabel}
-                                    </span>
-                                  </div>
-                                </div>
-                                {act.actionType === 'send_message' && (
-                                  <div className={`rounded border ${theme.border} ${theme.bgSubtle} px-2.5 py-2 space-y-1`}>
-                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
-                                      <span>
-                                        <span className={theme.textSecondary}>{t.chat.fromLabel}</span>{' '}
-                                        <span className="font-semibold">{act.sender || 'guest'}</span>
-                                      </span>
-                                      <span>
-                                        <span className={theme.textSecondary}>{t.chat.toLabel}</span>{' '}
-                                        <span className="font-semibold">{act.recipient || 'Friend'}</span>
-                                      </span>
-                                    </div>
-                                    {act.payload && (
-                                      <div className="font-medium break-words">
-                                        &ldquo;{act.payload}&rdquo;
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                                <p className={theme.textSecondary}>{act.summary}</p>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {safeLaunch && (
-                                    <a
-                                      href={safeLaunch}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className={`px-3 py-1.5 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1`}
-                                    >
-                                      {t.chat.openApp(act.appName)}
-                                      <ExternalLink className="w-3 h-3" />
-                                    </a>
-                                  )}
-                                  {act.payload && act.actionType === 'send_message' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        navigator.clipboard?.writeText(act.payload);
-                                        setCopiedAtafId(act.id);
-                                        window.setTimeout(() => {
-                                          setCopiedAtafId((curr) => (curr === act.id ? null : curr));
-                                        }, 1500);
-                                      }}
-                                      className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
-                                    >
-                                      {copiedAtafId === act.id ? (
-                                        <Check className="w-3 h-3 text-emerald-500" />
-                                      ) : (
-                                        <Copy className="w-3 h-3" />
-                                      )}
-                                      {copiedAtafId === act.id ? t.common.copied : t.chat.copyText}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={onOpenConnectHub}
-                                    className={`px-2.5 py-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium inline-flex items-center gap-1`}
-                                  >
-                                    <Link2 className={`w-3 h-3 ${theme.accentText}`} />
-                                    {t.chat.atafConnect}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {msg.sources && msg.sources.length > 0 && (
-                        <div className={`mt-3 pt-2.5 border-t ${theme.border} space-y-1.5`}>
-                          <div className={`text-[11px] font-semibold ${theme.textSecondary}`}>
-                            {t.chat.webSources} ({msg.sources.slice(0, 8).length})
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            {msg.sources.slice(0, 8).map((src, i) => (
-                              <a
-                                key={`${src.uri}-${i}`}
-                                href={src.uri}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={`text-xs ${theme.accentText} hover:underline inline-flex items-center gap-1.5 truncate`}
-                              >
-                                <span className="font-mono text-[10px] opacity-75 shrink-0">[{i + 1}]</span>
-                                <ExternalLink className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{src.title}</span>
-                              </a>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 mt-2 pt-1">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-[11px] opacity-65 font-mono tabular-nums">
-                            {msg.timestamp}
-                          </span>
-                          {msg.role === 'model' && msg.modelId && t.models[msg.modelId] && (
-                            <span className="text-[11px] opacity-70 font-medium">
-                              {t.models[msg.modelId].name}
-                            </span>
-                          )}
-                          {settings.expressionLevel !== 'minimal' &&
-                            msg.role === 'model' &&
-                            msg.mood &&
-                            msg.mood !== 'neutral' &&
-                            (() => {
-                              const moodMeta = getMoodMeta(msg.mood, language);
-                              return moodMeta ? (
-                                <span
-                                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${moodMeta.colorClass}`}
-                                >
-                                  <ExpressionFaceIcon mood={msg.mood} className="w-3.5 h-3.5" />
-                                  <span>{moodMeta.label}</span>
-                                </span>
-                              ) : null;
-                            })()}
-                        </div>
-                        {msg.role === 'model' && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleSpeak(msg)}
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
-                                speakingMsgId === msg.id ? `${theme.accentText} border-amber-500/50` : theme.textSecondary
-                              } hover:opacity-100 inline-flex items-center gap-1`}
-                            >
-                              <Volume2 className="w-3 h-3" />
-                              {speakingMsgId === msg.id ? t.chat.stopAudio : t.chat.listen}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleRememberMessage(msg)}
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
-                                rememberedIds[msg.id] ? 'text-amber-500 border-amber-500/40' : theme.textSecondary
-                              } hover:opacity-100 inline-flex items-center gap-1`}
-                            >
-                              <Bookmark className="w-3 h-3" />
-                              {rememberedIds[msg.id] ? t.chat.remembered : t.chat.remember}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleCopyMessage(msg)}
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
-                            >
-                              {copiedMsgId === msg.id ? (
-                                <Check className="w-3 h-3 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                              {copiedMsgId === msg.id ? t.common.copied : t.common.copy}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleFlagMessage(msg)}
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
-                                flaggedMsgIds[msg.id] ? 'text-red-400 border-red-500/40' : theme.textSecondary
-                              } hover:opacity-100 inline-flex items-center gap-1`}
-                              title={t.atomicPsd.flagActionBtn}
-                            >
-                              <Flag className="w-3 h-3" />
-                              {flaggedMsgIds[msg.id] ? t.atomicPsd.badge : t.atomicPsd.flagActionBtn}
-                            </button>
-
-                            {idx === lastModelMsgIndex && !loading && (
-                              <button
-                                type="button"
-                                onClick={() => void handleRegenerate()}
-                                className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1`}
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                {t.common.retry}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {idx === lastModelMsgIndex && !loading && (
-                    <div className="flex flex-wrap items-center gap-2 pl-1">
-                      {(followUps
-                        ? followUps.map((q) => ({ label: q, prompt: q, isSmart: true }))
-                        : [
-                            { label: t.chat.simpler, prompt: t.chat.simplerPrompt, isSmart: false },
-                            { label: t.chat.goDeeper, prompt: t.chat.goDeeperPrompt, isSmart: false },
-                            {
-                              label: t.chat.makeTableCode,
-                              prompt: t.chat.makeTableCodePrompt,
-                              isSmart: false,
-                            },
-                          ]
-                      ).map((action) => (
-                        <button
-                          key={action.label}
-                          type="button"
-                          onClick={() => void sendMessage(action.prompt)}
-                          className={`px-2.5 py-1 text-xs font-medium rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 transition-opacity inline-flex items-center gap-1.5`}
-                        >
-                          {action.isSmart && <Lightbulb className="w-3 h-3 text-amber-400 shrink-0" />}
-                          <span>{action.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })
+            renderedMessages
           )}
           {loading && (
             <div className="flex justify-start">
@@ -2083,6 +2226,12 @@ export function ChatPanel({
           {infoNotice && (
             <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-xs">
               {infoNotice}
+            </div>
+          )}
+          {aiRestSecs > 0 && (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 text-xs flex items-center gap-2 font-medium">
+              <Coffee className="w-4 h-4 shrink-0" />
+              <span>{t.chat.aiBreakBanner(aiRestSecs)}</span>
             </div>
           )}
           {error && (
@@ -2181,6 +2330,20 @@ export function ChatPanel({
               <Paperclip className="w-4 h-4" />
             </button>
 
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleToggleVoice}
+              title={listening ? t.chat.voiceListening : t.chat.voiceDictate}
+              className={`p-2.5 rounded-lg border ${
+                listening
+                  ? 'border-red-500 bg-red-500/15 text-red-500'
+                  : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
+              } hover:opacity-100 disabled:opacity-50 shrink-0 transition-colors`}
+            >
+              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+
             {input.trim().length > 2 && !loading && (
               <button
                 type="button"
@@ -2251,7 +2414,7 @@ export function ChatPanel({
 
       {/* Split-Screen Live Canvas */}
       {showCanvas && (
-        <div className="lg:col-span-5 h-[700px] min-w-0">
+        <div className="lg:col-span-5 min-h-[760px] h-[calc(100vh-14.5rem)] max-h-[1080px] min-w-0">
           <LiveCanvasPanel
             code={canvasCode}
             title={canvasTitle}

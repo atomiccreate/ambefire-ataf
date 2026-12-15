@@ -40,8 +40,14 @@ export const AMBERFIRE_MODELS: ReadonlyArray<AmberfireModelMeta> = [
   },
 ];
 
+const MODELS_BY_MODE: Record<AccountMode, AmberfireModelMeta[]> = {
+  child: AMBERFIRE_MODELS.filter((m) => m.modes.includes('child')),
+  adult: AMBERFIRE_MODELS.filter((m) => m.modes.includes('adult')),
+  work: AMBERFIRE_MODELS.filter((m) => m.modes.includes('work')),
+};
+
 export function getModelsForMode(mode: AccountMode): AmberfireModelMeta[] {
-  return AMBERFIRE_MODELS.filter((m) => m.modes.includes(mode));
+  return MODELS_BY_MODE[mode];
 }
 
 export function isModelAllowedForMode(

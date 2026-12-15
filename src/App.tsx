@@ -3,13 +3,12 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   Bell,
   ArrowRightLeft,
-  Palette,
   ShieldCheck,
   Sparkles,
   UserCheck,
-  Languages,
   Lock,
   Settings,
+  Search,
 } from 'lucide-react';
 import {
   auth,
@@ -64,6 +63,7 @@ import {
   FamilyGroup,
   FamilyMember,
   GameMatch,
+  GameType,
   SavedRoast,
   ThemeDefinition,
   UserProfile,
@@ -82,22 +82,46 @@ import {
   saveLocalConnectedApps,
 } from './atafApps';
 import { AtafBrandMark, MascotAvatar, VenexThunderboltLogo } from './components/Branding';
-import { AuthModal } from './components/AuthModal';
-import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
-import { CodeStudio } from './components/CodeStudio';
-import { RoastStudio } from './components/RoastStudio';
-import { GamesArena } from './components/GamesArena';
-import { FamilySafetyHub } from './components/FamilySafetyHub';
-import { WorkWorkspace } from './components/WorkWorkspace';
-import { ThemeGallery } from './components/ThemeGallery';
-import { GuestFeaturePreview } from './components/GuestFeaturePreview';
-import { ConnectedAppsHub } from './components/ConnectedAppsHub';
+import { AuthModal } from './components/AuthModal';
+import type { SettingsTab } from './components/SettingsModal';
+
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const CodeStudio = React.lazy(() =>
+  import('./components/CodeStudio').then((m) => ({ default: m.CodeStudio }))
+);
+const RoastStudio = React.lazy(() =>
+  import('./components/RoastStudio').then((m) => ({ default: m.RoastStudio }))
+);
+const GamesArena = React.lazy(() =>
+  import('./components/GamesArena').then((m) => ({ default: m.GamesArena }))
+);
+const FamilySafetyHub = React.lazy(() =>
+  import('./components/FamilySafetyHub').then((m) => ({ default: m.FamilySafetyHub }))
+);
+const WorkWorkspace = React.lazy(() =>
+  import('./components/WorkWorkspace').then((m) => ({ default: m.WorkWorkspace }))
+);
+const ThemeGallery = React.lazy(() =>
+  import('./components/ThemeGallery').then((m) => ({ default: m.ThemeGallery }))
+);
+const GuestFeaturePreview = React.lazy(() =>
+  import('./components/GuestFeaturePreview').then((m) => ({ default: m.GuestFeaturePreview }))
+);
+const ConnectedAppsHub = React.lazy(() =>
+  import('./components/ConnectedAppsHub').then((m) => ({ default: m.ConnectedAppsHub }))
+);
+const CommandPalette = React.lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
 
 const LOCAL_PROFILE_KEY = 'vexel_ai_profile_v1';
 const LOCAL_ROASTS_KEY = 'vexel_ai_roasts_v1';
 const LOCAL_GAMES_KEY = 'vexel_ai_games_v1';
 const LOCAL_LANG_KEY = 'vexel_ai_language_v1';
+const WELCOME_SESSION_KEY = 'amberfire_guest_session_v1';
 const LAST_ACTIVITY_STORAGE_KEY = 'venex_last_activity_ms_v1';
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
 
@@ -106,6 +130,7 @@ const GUEST_LOCKED_SECTIONS: ReadonlyArray<AppSection> = [
   'roasts',
   'games',
   'work',
+  'connect',
   'family',
 ];
 
@@ -159,8 +184,54 @@ export default function App() {
 
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings(storageKey));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('ai');
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [clearChatsNonce, setClearChatsNonce] = useState(0);
   const [clearCodeNonce, setClearCodeNonce] = useState(0);
+  const [initialGame, setInitialGame] = useState<GameType | undefined>(undefined);
+  const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(WELCOME_SESSION_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const openSettings = useCallback(
+    (tab: SettingsTab = 'ai') => {
+      if (!isSignedIn) {
+        setAuthModalOpen(true);
+        return;
+      }
+      setSettingsTab(tab);
+      setSettingsOpen(true);
+    },
+    [isSignedIn]
+  );
+
+  useEffect(() => {
+    if (!isSignedIn && settingsOpen) {
+      setSettingsOpen(false);
+    }
+  }, [isSignedIn, settingsOpen]);
+
+  const dismissWelcome = useCallback(() => {
+    setWelcomeDismissed(true);
+    try {
+      window.sessionStorage.setItem(WELCOME_SESSION_KEY, '1');
+    } catch {
+      // ignore sessionStorage errors
+    }
+  }, []);
+
+  const resetToSignInScreen = useCallback(() => {
+    setWelcomeDismissed(false);
+    try {
+      window.sessionStorage.removeItem(WELCOME_SESSION_KEY);
+    } catch {
+      // ignore sessionStorage errors
+    }
+  }, []);
 
   const [section, setSection] = useState<AppSection>('chat');
   const [language, setLanguage] = useState<AppLanguage>(() => {
@@ -363,6 +434,18 @@ export default function App() {
       // ignore
     }
   }, [recentMatches]);
+
+  // Global Ctrl+K / Cmd+K Quick Command Palette hotkey
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
 
   // Startup Firestore connection check & auth listener
   useEffect(() => {
@@ -889,37 +972,43 @@ export default function App() {
     }
   };
 
-  const handleRecordMatch = async (match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>) => {
-    const localMatch: GameMatch = {
-      id: `match_${Date.now()}`,
-      ownerUid: profile.uid,
-      ...match,
-    };
-    setRecentMatches((prev) => [localMatch, ...prev]);
-    if (firebaseUser?.emailVerified) {
-      await recordGameMatch(firebaseUser.uid, match);
-      await incrementUserStat(firebaseUser.uid, 'gamesPlayed');
-      if (match.result === 'win') {
-        await incrementUserStat(firebaseUser.uid, 'gamesWon');
+  const handleRecordMatch = useCallback(
+    async (match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>) => {
+      const localMatch: GameMatch = {
+        id: `match_${Date.now()}`,
+        ownerUid: profile.uid,
+        ...match,
+      };
+      setRecentMatches((prev) => [localMatch, ...prev]);
+      if (firebaseUser?.emailVerified) {
+        await recordGameMatch(firebaseUser.uid, match);
+        await incrementUserStat(firebaseUser.uid, 'gamesPlayed');
+        if (match.result === 'win') {
+          await incrementUserStat(firebaseUser.uid, 'gamesWon');
+        }
       }
-    }
-  };
+    },
+    [profile.uid, firebaseUser]
+  );
 
-  const handleLogMinutes = (mins: number) => {
-    if (!activeChildMember) return;
-    const nextMins = Math.min(1440, activeChildMember.minutesUsedToday + mins);
-    if (firebaseUser?.emailVerified && familyGroup) {
-      void updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
-        minutesUsedToday: nextMins,
-      });
-    } else {
-      setFamilyMembers((prev) =>
-        prev.map((m) =>
-          m.memberId === activeChildMember.memberId ? { ...m, minutesUsedToday: nextMins } : m
-        )
-      );
-    }
-  };
+  const handleLogMinutes = useCallback(
+    (mins: number) => {
+      if (!activeChildMember) return;
+      const nextMins = Math.min(1440, activeChildMember.minutesUsedToday + mins);
+      if (firebaseUser?.emailVerified && familyGroup) {
+        void updateFamilyMemberControls(familyGroup.familyId, activeChildMember.memberId, {
+          minutesUsedToday: nextMins,
+        });
+      } else {
+        setFamilyMembers((prev) =>
+          prev.map((m) =>
+            m.memberId === activeChildMember.memberId ? { ...m, minutesUsedToday: nextMins } : m
+          )
+        );
+      }
+    },
+    [activeChildMember, firebaseUser?.emailVerified, familyGroup]
+  );
 
   const handleCreateFamily = async (name: string) => {
     if (firebaseUser?.emailVerified) {
@@ -1057,11 +1146,23 @@ export default function App() {
     { id: 'family', label: t.nav.family },
   ];
 
+  if (!authReady) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center ${activeTheme.bgPage} ${activeTheme.textPrimary}`}>
+        <div className="amber-bolt-float">
+          <VenexThunderboltLogo className="w-12 h-12" />
+        </div>
+      </div>
+    );
+  }
+
+  const showEntrySignIn = !firebaseUser && !welcomeDismissed;
+
   return (
     <div className={`min-h-screen flex flex-col transition-colors duration-200 ${activeTheme.bgPage} ${activeTheme.textPrimary}`}>
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className={`border-b ${activeTheme.border} ${activeTheme.bgSurface} sticky top-0 z-30`}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-6">
+        <div className="max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -1106,17 +1207,31 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Settings & Account / Guest Action */}
+          {/* Zone 3: Quick Palette, Settings & Account / Guest Action */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
-              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textPrimary} hover:opacity-90 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
-              title={t.app.settingsTooltip}
+              onClick={() => setPaletteOpen(true)}
+              className={`px-2.5 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textSecondary} hover:opacity-100 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
+              title="Ctrl+K / ⌘K"
             >
-              <Settings className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
-              <span>{t.nav.settings}</span>
+              <Search className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
+              <span className="hidden sm:inline">{t.commandPalette.triggerBtn}</span>
+              <kbd className={`hidden lg:inline px-1 py-0.5 text-[10px] font-mono rounded border ${activeTheme.border}`}>
+                ⌘K
+              </kbd>
             </button>
+            {isSignedIn && (
+              <button
+                type="button"
+                onClick={() => openSettings('ai')}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} ${activeTheme.textPrimary} hover:opacity-90 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5`}
+                title={t.app.settingsTooltip}
+              >
+                <Settings className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
+                <span>{t.nav.settings}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
@@ -1152,7 +1267,7 @@ export default function App() {
       </div>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <main className="flex-1 max-w-[1680px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
         {/* Notifications: Idle Sign-Out, Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
         {idleSignedOutNotice && !firebaseUser && (
           <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
@@ -1294,33 +1409,6 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Mode Segmented Control */}
-            <div className={`flex items-center gap-1 p-1 rounded-lg ${activeTheme.bgSubtle} border ${activeTheme.border}`}>
-              {(['child', 'adult', 'work'] as AccountMode[]).map((m) => {
-                const blocked =
-                  (!isSignedIn && m === 'work') ||
-                  (m === 'work' && Boolean(activeChildMember?.workModeBlocked)) ||
-                  (m !== 'child' && (activeState.age < 18 || Boolean(activeChildMember?.forceChildMode)));
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => handleModeSwitch(m)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
-                      activeState.mode === m
-                        ? `${activeTheme.accentBg} text-white`
-                        : blocked
-                        ? `opacity-45 ${activeTheme.textSecondary}`
-                        : `${activeTheme.textSecondary} hover:opacity-100`
-                    }`}
-                  >
-                    {t.modes[m]}
-                    {!isSignedIn && m === 'work' && <Lock className="w-3 h-3" />}
-                  </button>
-                );
-              })}
-            </div>
-
             {/* Quick 2-Account Slot Switcher (Signed-in only) */}
             {isSignedIn && !activeChildMember && profile.linkedAccountName && (
               <button
@@ -1338,47 +1426,50 @@ export default function App() {
               </button>
             )}
 
-            {/* Language Picker */}
-            <div className={`px-2.5 py-1.5 rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 shrink-0`}>
-              <Languages className="w-3.5 h-3.5 opacity-75 shrink-0" />
-              <select
-                aria-label={t.nav.language}
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as AppLanguage)}
-                className={`bg-transparent text-xs font-semibold focus:outline-none cursor-pointer ${activeTheme.textPrimary}`}
+            {isSignedIn ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openSettings('ai')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90`}
+                >
+                  <Settings className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
+                  <span>
+                    {t.settings.tabs.ai} · {t.modes[activeState.mode].toUpperCase()}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openSettings('display')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90`}
+                >
+                  <span>{t.settings.tabs.display}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openSettings('workspace')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+                >
+                  <span>{t.settings.tabs.workspace}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-lg ${activeTheme.accentBg} ${activeTheme.accentHover} text-white flex items-center gap-1.5 whitespace-nowrap shrink-0`}
               >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code} className="bg-slate-900 text-white">
-                    {opt.nativeLabel}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSection('themes')}
-              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${
-                section === 'themes' ? `${activeTheme.accentBg} text-white border-transparent` : activeTheme.bgSubtle
-              } flex items-center gap-1.5 whitespace-nowrap shrink-0`}
-            >
-              <Palette className="w-3.5 h-3.5" />
-              {t.nav.themes}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className={`px-3 py-2 text-xs font-semibold rounded-lg border ${activeTheme.border} ${activeTheme.bgSubtle} flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90`}
-              title={t.app.settingsTooltip}
-            >
-              <Settings className="w-3.5 h-3.5" />
-              {t.nav.settings}
-            </button>
+                <Lock className="w-3.5 h-3.5" />
+                <span>{t.preview.signInCreateBtn}</span>
+              </button>
+            )}
           </div>
         </section>
 
         {/* Active Feature Viewport */}
+        <div key={section} className="amber-section-enter">
         {section === 'chat' && (
           <ChatPanel
             mode={activeState.mode}
@@ -1387,6 +1478,7 @@ export default function App() {
             language={language}
             storageKey={storageKey}
             cloudUid={firebaseUser?.emailVerified ? firebaseUser.uid : null}
+            isSignedIn={isSignedIn}
             settings={settings}
             atafApps={connectedApps}
             pendingAtafPrompt={pendingAtafPrompt}
@@ -1394,132 +1486,145 @@ export default function App() {
             onRecordAtafActions={handleRecordAtafActions}
             onOpenConnectHub={() => setSection('connect')}
             onUpdateSettings={handleUpdateSettings}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={openSettings}
             clearChatsNonce={clearChatsNonce}
             onLogActivityMinutes={handleLogMinutes}
             onLogAtomicPsdSignal={handleLogAtomicPsdSignal}
           />
         )}
 
-        {!isSignedIn && GUEST_LOCKED_SECTIONS.includes(section) && (
-          <GuestFeaturePreview
-            section={section}
-            theme={activeTheme}
-            language={language}
-            onSignIn={() => setAuthModalOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onGoToChat={() => setSection('chat')}
-          />
-        )}
+        <React.Suspense
+          fallback={
+            section !== 'chat' ? (
+              <div className={`rounded-xl border ${activeTheme.border} ${activeTheme.bgSurface} p-8 text-xs ${activeTheme.textSecondary}`}>
+                Amberfire...
+              </div>
+            ) : null
+          }
+        >
+          {!isSignedIn && GUEST_LOCKED_SECTIONS.includes(section) && (
+            <GuestFeaturePreview
+              section={section}
+              theme={activeTheme}
+              language={language}
+              onSignIn={() => setAuthModalOpen(true)}
+              onGoToChat={() => setSection('chat')}
+            />
+          )}
 
-        {isSignedIn && section === 'code' && (
-          <CodeStudio
-            mode={activeState.mode}
-            theme={activeTheme}
-            userName={activeState.name}
-            language={language}
-            defaultModel={settings.defaultModel}
-            defaultThinkMode={settings.defaultThinkMode}
-            behavior={settings.behavior}
-            completionDing={settings.completionDing}
-            clearHistoryNonce={clearCodeNonce}
-          />
-        )}
+          {isSignedIn && section === 'code' && (
+            <CodeStudio
+              mode={activeState.mode}
+              theme={activeTheme}
+              userName={activeState.name}
+              language={language}
+              defaultModel={settings.defaultModel}
+              defaultThinkMode={settings.defaultThinkMode}
+              behavior={settings.behavior}
+              completionDing={settings.completionDing}
+              clearHistoryNonce={clearCodeNonce}
+              onOpenSettings={openSettings}
+            />
+          )}
 
-        {isSignedIn && section === 'roasts' && (
-          <RoastStudio
-            mode={activeState.mode}
-            theme={activeTheme}
-            language={language}
-            roastsAllowedByParent={activeChildMember?.roastsAllowed ?? 'kid-safe'}
-            savedRoasts={savedRoasts}
-            completionDing={settings.completionDing}
-            onSaveRoast={handleSaveRoast}
-            onDeleteRoast={handleDeleteRoast}
-          />
-        )}
+          {isSignedIn && section === 'roasts' && (
+            <RoastStudio
+              mode={activeState.mode}
+              theme={activeTheme}
+              language={language}
+              roastsAllowedByParent={activeChildMember?.roastsAllowed ?? 'kid-safe'}
+              savedRoasts={savedRoasts}
+              completionDing={settings.completionDing}
+              onSaveRoast={handleSaveRoast}
+              onDeleteRoast={handleDeleteRoast}
+            />
+          )}
 
-        {isSignedIn && section === 'games' && (
-          <GamesArena
-            mode={activeState.mode}
-            theme={activeTheme}
-            language={language}
-            childControls={activeChildMember}
-            recentMatches={recentMatches}
-            defaultSoundOn={settings.gameSounds}
-            onRecordMatch={handleRecordMatch}
-            onLogActivityMinutes={handleLogMinutes}
-          />
-        )}
+          {isSignedIn && section === 'games' && (
+            <GamesArena
+              mode={activeState.mode}
+              theme={activeTheme}
+              language={language}
+              childControls={activeChildMember}
+              recentMatches={recentMatches}
+              defaultSoundOn={settings.gameSounds}
+              initialGame={initialGame}
+              onRecordMatch={handleRecordMatch}
+              onLogActivityMinutes={handleLogMinutes}
+            />
+          )}
 
-        {isSignedIn && section === 'work' && (
-          <WorkWorkspace
-            theme={activeTheme}
-            userName={activeState.name}
-            language={language}
-            defaultModel={settings.defaultModel}
-            defaultThinkMode={settings.defaultThinkMode}
-            behavior={settings.behavior}
-            completionDing={settings.completionDing}
-          />
-        )}
+          {isSignedIn && section === 'work' && (
+            <WorkWorkspace
+              theme={activeTheme}
+              userName={activeState.name}
+              language={language}
+              defaultModel={settings.defaultModel}
+              defaultThinkMode={settings.defaultThinkMode}
+              behavior={settings.behavior}
+              completionDing={settings.completionDing}
+              onOpenSettings={openSettings}
+            />
+          )}
 
-        {isSignedIn && section === 'family' && (
-          <FamilySafetyHub
-            theme={activeTheme}
-            language={language}
-            isAdult={activeState.isAdult}
-            isVerifiedCloudUser={Boolean(firebaseUser?.emailVerified)}
-            userUid={firebaseUser?.uid || profile.uid}
-            userName={profile.displayName}
-            familyGroup={familyGroup}
-            members={familyMembers}
-            onCreateFamily={handleCreateFamily}
-            onAddChild={handleAddChild}
-            onUpdateMember={handleUpdateMember}
-            onRemoveMember={handleRemoveMember}
-            onPreviewChildProfile={(member) => setPreviewChildId(member.memberId)}
-            onSimulateTurn18={handleSimulateTurn18}
-            onOpenAuth={() => setAuthModalOpen(true)}
-            isAtomicPsdAdmin={isAtomicPsdAdmin(firebaseUser)}
-            securityReports={securityReports}
-            onSubmitSecurityReport={(input) =>
-              handleLogAtomicPsdSignal({ ...input, manual: true })
-            }
-            onReviewSecurityReport={handleReviewSecurityReport}
-            onRefreshSecurityReports={handleRefreshSecurityReports}
-          />
-        )}
+          {isSignedIn && section === 'family' && (
+            <FamilySafetyHub
+              theme={activeTheme}
+              language={language}
+              isAdult={activeState.isAdult}
+              isVerifiedCloudUser={Boolean(firebaseUser?.emailVerified)}
+              userUid={firebaseUser?.uid || profile.uid}
+              userName={profile.displayName}
+              familyGroup={familyGroup}
+              members={familyMembers}
+              onCreateFamily={handleCreateFamily}
+              onAddChild={handleAddChild}
+              onUpdateMember={handleUpdateMember}
+              onRemoveMember={handleRemoveMember}
+              onPreviewChildProfile={(member) => setPreviewChildId(member.memberId)}
+              onSimulateTurn18={handleSimulateTurn18}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              isAtomicPsdAdmin={isAtomicPsdAdmin(firebaseUser)}
+              securityReports={securityReports}
+              onSubmitSecurityReport={(input) =>
+                handleLogAtomicPsdSignal({ ...input, manual: true })
+              }
+              onReviewSecurityReport={handleReviewSecurityReport}
+              onRefreshSecurityReports={handleRefreshSecurityReports}
+            />
+          )}
 
-        {section === 'connect' && (
-          <ConnectedAppsHub
-            theme={activeTheme}
-            language={language}
-            apps={connectedApps}
-            actions={appActions}
-            isCloudSynced={Boolean(firebaseUser?.emailVerified)}
-            onSaveApp={handleSaveAtafApp}
-            onDeleteApp={handleDeleteAtafApp}
-            onRunPrompt={handleRunAtafPrompt}
-            onRecordAction={(act) => handleRecordAtafActions([act])}
-          />
-        )}
+          {isSignedIn && section === 'connect' && (
+            <ConnectedAppsHub
+              theme={activeTheme}
+              language={language}
+              apps={connectedApps}
+              actions={appActions}
+              isCloudSynced={Boolean(firebaseUser?.emailVerified)}
+              onSaveApp={handleSaveAtafApp}
+              onDeleteApp={handleDeleteAtafApp}
+              onRunPrompt={handleRunAtafPrompt}
+              onRecordAction={(act) => handleRecordAtafActions([act])}
+            />
+          )}
 
-        {section === 'themes' && (
-          <ThemeGallery
-            activeTheme={activeTheme}
-            language={language}
-            mode={activeState.mode}
-            birthDate={activeState.birthDate}
-            onSelectTheme={handleThemeSelect}
-            onSimulateTurn18={handleSimulateTurn18}
-          />
-        )}
+          {section === 'themes' && (
+            <ThemeGallery
+              activeTheme={activeTheme}
+              language={language}
+              mode={activeState.mode}
+              birthDate={activeState.birthDate}
+              onSelectTheme={handleThemeSelect}
+              onSimulateTurn18={handleSimulateTurn18}
+            />
+          )}
+        </React.Suspense>
+        </div>
       </main>
 
       {/* Editorial Footer with ATAF (Atomic Tech and Film) Copyright, Sponsors & YouTube Channels */}
       <footer className={`border-t ${activeTheme.border} ${activeTheme.bgSurface} py-5 px-6 mt-8`}>
-        <div className="max-w-7xl mx-auto flex flex-col gap-3 text-xs">
+        <div className="max-w-[1680px] mx-auto flex flex-col gap-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2">
               <VenexThunderboltLogo className="w-5 h-5" />
@@ -1541,93 +1646,129 @@ export default function App() {
             </div>
           </div>
 
-          <div className={`pt-2 border-t ${activeTheme.border} flex flex-wrap items-center justify-between gap-3 ${activeTheme.textSecondary}`}>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              <span className="font-semibold">{t.app.sponsorsLabel}</span>
-              <a
-                href="https://chatterchap.netlify.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${activeTheme.accentText} hover:underline`}
-              >
-                chatterchap.netlify.app
-              </a>
-              <span aria-hidden="true">·</span>
-              <a
-                href="https://v0-janisland.vercel.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${activeTheme.accentText} hover:underline`}
-              >
-                v0-janisland.vercel.app
-              </a>
-              <span aria-hidden="true">·</span>
-              <a
-                href="https://atomic-typing.vercel.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${activeTheme.accentText} hover:underline`}
-              >
-                atomic-typing.vercel.app
-              </a>
+          <div className={`pt-2 border-t ${activeTheme.border} flex flex-col gap-1.5 ${activeTheme.textSecondary}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="font-semibold">{t.app.sponsorsLabel}</span>
+                <a
+                  href="https://chatterchap.netlify.app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${activeTheme.accentText} hover:underline`}
+                >
+                  chatterchap.netlify.app
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="https://v0-janisland.vercel.app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${activeTheme.accentText} hover:underline`}
+                >
+                  v0-janisland.vercel.app
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="https://atomic-typing.vercel.app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${activeTheme.accentText} hover:underline`}
+                >
+                  atomic-typing.vercel.app
+                </a>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="font-semibold">{t.app.youtubeLabel}</span>
+                <a
+                  href="https://www.youtube.com/@ACAFAtomic1"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${activeTheme.accentText} hover:underline`}
+                >
+                  @ACAFAtomic1
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="https://www.youtube.com/@ATAFAtomicTech"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${activeTheme.accentText} hover:underline`}
+                >
+                  @ATAFAtomicTech
+                </a>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              <span className="font-semibold">{t.app.youtubeLabel}</span>
-              <a
-                href="https://www.youtube.com/@ACAFAtomic1"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${activeTheme.accentText} hover:underline`}
-              >
-                @ACAFAtomic1
-              </a>
-              <span aria-hidden="true">·</span>
-              <a
-                href="https://www.youtube.com/@ATAFAtomicTech"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${activeTheme.accentText} hover:underline`}
-              >
-                @ATAFAtomicTech
-              </a>
-            </div>
+            <p className="text-[11px] opacity-90">{t.app.sponsorsChatterbotNote}</p>
           </div>
         </div>
       </footer>
 
-      <AuthModal
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        firebaseUser={firebaseUser}
-        profile={profile}
-        theme={activeTheme}
-        language={language}
-        onProfileChange={(next) => void updateProfileBoth(next)}
-        onAgeCheckPrompt={(isMinor) => {
-          if (isMinor) {
-            setChildPromptBanner(true);
-          }
-        }}
-        onLogAtomicPsdSignal={(input) => void handleLogAtomicPsdSignal(input)}
-      />
+      {(showEntrySignIn || authModalOpen) && (
+        <AuthModal
+          isOpen={true}
+          isEntryScreen={showEntrySignIn && !authModalOpen}
+          onContinueGuest={dismissWelcome}
+          onSignedOut={resetToSignInScreen}
+          onClose={() => setAuthModalOpen(false)}
+          firebaseUser={firebaseUser}
+          profile={profile}
+          theme={activeTheme}
+          language={language}
+          onProfileChange={(next) => void updateProfileBoth(next)}
+          onAgeCheckPrompt={(isMinor) => {
+            if (isMinor) {
+              setChildPromptBanner(true);
+            }
+          }}
+          onLogAtomicPsdSignal={(input) => void handleLogAtomicPsdSignal(input)}
+        />
+      )}
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        theme={activeTheme}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        language={language}
-        onChangeLanguage={setLanguage}
-        isSignedIn={isSignedIn}
-        userName={isSignedIn ? activeState.name : t.app.guest}
-        userEmail={profile.email}
-        activeMode={activeState.mode}
-        onOpenThemes={() => setSection('themes')}
-        onOpenAuth={() => setAuthModalOpen(true)}
-        onClearSavedChats={handleClearSavedChats}
-        onClearCodeHistory={handleClearCodeHistory}
-      />
+      <React.Suspense fallback={null}>
+        {isSignedIn && settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+            theme={activeTheme}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            language={language}
+            onChangeLanguage={setLanguage}
+            isSignedIn={isSignedIn}
+            userName={isSignedIn ? activeState.name : t.app.guest}
+            userEmail={profile.email}
+            activeMode={activeState.mode}
+            isAdultAccount={activeState.age >= 18 && !Boolean(activeChildMember?.forceChildMode)}
+            hideWorkMode={hideWorkNav}
+            onSwitchMode={(m) => void handleModeSwitch(m)}
+            onOpenThemes={() => setSection('themes')}
+            onNavigateSection={(sec) => setSection(sec)}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onClearSavedChats={handleClearSavedChats}
+            onClearCodeHistory={handleClearCodeHistory}
+          />
+        )}
+
+        {paletteOpen && (
+          <CommandPalette
+            isOpen={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            theme={activeTheme}
+            language={language}
+            mode={activeState.mode}
+            isSignedIn={isSignedIn}
+            activeModel={settings.defaultModel}
+            thinkMode={settings.defaultThinkMode}
+            onNavigate={(sec, game) => {
+              if (game) setInitialGame(game);
+              setSection(sec);
+            }}
+            onSelectThinkMode={(tm) => handleUpdateSettings({ ...settings, defaultThinkMode: tm })}
+            onOpenSettings={openSettings}
+          />
+        )}
+      </React.Suspense>
     </div>
   );
 }

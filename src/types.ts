@@ -17,14 +17,13 @@ export type AppLanguage =
 export type RoastSpice = 'kid-safe' | 'playful' | 'savage' | 'work-banter';
 
 export type GameType =
+  | 'blackjack'
   | 'tictactoe'
   | 'chess'
   | 'connect4'
   | 'battleship'
   | 'checkers'
-  | 'reversi'
   | 'uno'
-  | 'mancala'
   | 'duel21';
 
 export type GameLevel = 'easy' | 'medium' | 'hard';
@@ -230,6 +229,7 @@ export interface AiBehaviorConfig {
 export interface AppSettings {
   defaultModel: AmberfireModelId;
   defaultThinkMode: ThinkMode;
+  defaultFocus: ChatFocus;
   behavior: AiBehaviorConfig;
   expressionLevel: ExpressionLevel;
   defaultWebSearch: boolean;

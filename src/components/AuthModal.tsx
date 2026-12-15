@@ -24,7 +24,7 @@ import {
 } from '../types';
 import { getTranslations } from '../i18n';
 import { evaluatePasswordStrength } from '../utils/atomicPsd';
-import { MascotAvatar } from './Branding';
+import { MascotAvatar, AtafBrandMark, VenexThunderboltLogo } from './Branding';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -33,6 +33,9 @@ interface AuthModalProps {
   profile: UserProfile;
   theme: ThemeDefinition;
   language?: AppLanguage;
+  isEntryScreen?: boolean;
+  onContinueGuest?: () => void;
+  onSignedOut?: () => void;
   onProfileChange: (next: UserProfile) => void;
   onAgeCheckPrompt: (isChild: boolean, birthDate: string) => void;
   onLogAtomicPsdSignal?: (input: {
@@ -51,11 +54,14 @@ export function AuthModal({
   profile,
   theme,
   language = 'en',
+  isEntryScreen = false,
+  onContinueGuest,
+  onSignedOut,
   onProfileChange,
   onAgeCheckPrompt,
   onLogAtomicPsdSignal,
 }: AuthModalProps) {
-  const [authTab, setAuthTab] = useState<'google' | 'create' | 'signin'>('google');
+  const [authTab, setAuthTab] = useState<'google' | 'create' | 'signin'>('signin');
   const [targetSlot, setTargetSlot] = useState<1 | 2>(1);
   const effectiveSlot: 1 | 2 = !firebaseUser ? 1 : targetSlot;
   const [nameInput, setNameInput] = useState('');
@@ -198,37 +204,63 @@ export function AuthModal({
   const slot1Theme = getThemeById(profile.themeId);
   const slot2Theme = getThemeById(profile.linkedAccountThemeId);
 
+  const entryMode = isEntryScreen && !firebaseUser;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className={
+        entryMode
+          ? `fixed inset-0 z-50 flex items-center justify-center ${theme.bgPage} ${theme.textPrimary} p-4 sm:p-8 overflow-y-auto`
+          : 'fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4'
+      }
       role="dialog"
       aria-modal="true"
       aria-label={t.auth.title}
     >
       <div
-        className={`w-full max-w-2xl rounded-xl border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto`}
+        className={`amber-modal-enter w-full ${entryMode ? 'max-w-2xl rounded-2xl' : 'max-w-3xl rounded-xl'} border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden ${entryMode ? 'my-auto' : 'max-h-[94vh] overflow-y-auto'}`}
       >
-        <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border}`}>
-          <div>
-            <h2 className="text-lg font-bold font-display">{t.auth.title}</h2>
-            <p className={`text-xs ${theme.textSecondary}`}>{t.auth.subtitle}</p>
+        <div className={`flex items-center justify-between gap-4 px-6 py-4 border-b ${theme.border}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            {entryMode && (
+              <div className="amber-bolt-float shrink-0">
+                <VenexThunderboltLogo className="w-10 h-10" />
+              </div>
+            )}
+            <div className="min-w-0">
+              {entryMode && (
+                <div className="flex items-center gap-2 mb-0.5">
+                  <span className="text-sm font-extrabold font-display tracking-tight">
+                    Amberfire
+                  </span>
+                  <span className={`text-xs ${theme.textSecondary}`}>{t.app.by}</span>
+                  <AtafBrandMark size="sm" />
+                </div>
+              )}
+              <h2 className="text-lg font-bold font-display">{t.auth.title}</h2>
+              <p className={`text-xs ${theme.textSecondary}`}>{t.auth.subtitle}</p>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.auth.closeAria}
-            className={`p-2 rounded-lg border ${theme.border} ${theme.textSecondary} hover:opacity-80 transition-opacity`}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!entryMode && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.auth.closeAria}
+              className={`p-2 rounded-lg border ${theme.border} ${theme.textSecondary} hover:opacity-80 transition-opacity shrink-0`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
-        <div className="p-6 space-y-6">
+        <div className="p-6 space-y-5">
           {!firebaseUser ? (
-            <div className="p-4 rounded-lg border border-amber-500/30 bg-amber-500/10 space-y-1.5">
-              <p className="text-sm font-semibold">{t.auth.guestActiveTitle}</p>
-              <p className={`text-xs ${theme.textSecondary}`}>{t.auth.guestActiveDesc}</p>
-            </div>
+            !entryMode && (
+              <div className="p-4 rounded-lg border border-amber-500/30 bg-amber-500/10 space-y-1.5">
+                <p className="text-sm font-semibold">{t.auth.guestActiveTitle}</p>
+                <p className={`text-xs ${theme.textSecondary}`}>{t.auth.guestActiveDesc}</p>
+              </div>
+            )
           ) : (
             /* Two-Account Slot Switcher */
             <div className="space-y-2">
@@ -239,6 +271,7 @@ export function AuthModal({
                 <button
                   type="button"
                   onClick={() => {
+                    onSignedOut?.();
                     void signOutAccount();
                     onClose();
                   }}
@@ -342,7 +375,8 @@ export function AuthModal({
             </div>
           )}
 
-          {/* Age Check Section */}
+          {/* Age Check Section (shown when creating account, using Google setup, or configuring slots) */}
+          {(authTab !== 'signin' || Boolean(firebaseUser)) && (
           <div className={`p-4 rounded-lg border ${theme.border} ${theme.bgSubtle} space-y-3`}>
             <div className="flex items-center gap-2">
               <ShieldCheck className={`w-4 h-4 ${theme.accentText} shrink-0`} />
@@ -409,18 +443,19 @@ export function AuthModal({
               {calculateAge(birthDateInput) < 18 ? t.auth.childAgeDesc : t.auth.adultAgeDesc}
             </p>
           </div>
+          )}
 
           {/* Sign-In / Create Method Tabs */}
           <div className="space-y-4">
             <div className={`flex items-center gap-1 p-1 rounded-lg ${theme.bgSubtle} border ${theme.border}`}>
               <button
                 type="button"
-                onClick={() => setAuthTab('google')}
+                onClick={() => setAuthTab('signin')}
                 className={`flex-1 py-2 px-3 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                  authTab === 'google' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
+                  authTab === 'signin' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
                 }`}
               >
-                {t.auth.tabGoogle}
+                {t.auth.tabSignIn}
               </button>
               <button
                 type="button"
@@ -433,12 +468,12 @@ export function AuthModal({
               </button>
               <button
                 type="button"
-                onClick={() => setAuthTab('signin')}
+                onClick={() => setAuthTab('google')}
                 className={`flex-1 py-2 px-3 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                  authTab === 'signin' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
+                  authTab === 'google' ? `${theme.bgSurface} ${theme.textPrimary} shadow-sm` : theme.textSecondary
                 }`}
               >
-                {t.auth.tabSignIn}
+                {t.auth.tabGoogle}
               </button>
             </div>
 
@@ -625,9 +660,39 @@ export function AuthModal({
                     ? t.auth.signInToSlot(effectiveSlot)
                     : t.auth.signInBtn}
                 </button>
+                {authTab === 'signin' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleGoogleSignIn}
+                    className={`w-full py-2.5 px-4 rounded-lg border ${theme.border} ${theme.bgSubtle} hover:opacity-90 disabled:opacity-50 text-sm font-semibold transition-colors flex items-center justify-center gap-2`}
+                  >
+                    <Check className="w-4 h-4" />
+                    {busy
+                      ? t.auth.connectingGoogle
+                      : firebaseUser
+                      ? t.auth.continueGoogleSlot(effectiveSlot)
+                      : t.auth.continueGoogle}
+                  </button>
+                )}
               </form>
             )}
           </div>
+
+          {entryMode && onContinueGuest && (
+            <div className={`pt-4 border-t ${theme.border} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+              <p className={`text-xs ${theme.textSecondary} leading-relaxed`}>
+                {t.welcome.guestHint}
+              </p>
+              <button
+                type="button"
+                onClick={onContinueGuest}
+                className={`px-4 py-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} hover:opacity-90 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors`}
+              >
+                {t.welcome.continueGuestBtn}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

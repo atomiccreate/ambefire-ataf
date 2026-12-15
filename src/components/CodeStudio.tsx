@@ -13,12 +13,15 @@ import {
   Square,
   Upload,
   FileCode2,
+  Settings,
+  Lock,
 } from 'lucide-react';
 import { AccountMode, AiBehaviorConfig, AmberfireModelId, AppLanguage, ThemeDefinition, ThinkMode } from '../types';
 import { formatLocalizedTime, getLanguageOption, getTranslations } from '../i18n';
-import { getModelsForMode, resolveModelForMode } from '../models';
+import { resolveModelForMode } from '../models';
 import { RichMessage } from './RichMessage';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
+import { getAiUserHeaders } from '../utils/userRateKey';
 
 interface CodeStudioProps {
   mode: AccountMode;
@@ -30,6 +33,7 @@ interface CodeStudioProps {
   behavior?: AiBehaviorConfig;
   completionDing?: boolean;
   clearHistoryNonce?: number;
+  onOpenSettings?: (tab?: 'ai' | 'display' | 'workspace' | 'data') => void;
 }
 
 type CodeTask = 'generate' | 'fix' | 'explain' | 'tests';
@@ -173,14 +177,12 @@ export function CodeStudio({
   behavior,
   completionDing = true,
   clearHistoryNonce = 0,
+  onOpenSettings,
 }: CodeStudioProps) {
   const [targetLang, setTargetLang] = useState('');
   const [fileCountInput, setFileCountInput] = useState('');
   const [task, setTask] = useState<CodeTask>('generate');
-  const [selectedModel, setSelectedModel] = useState<AmberfireModelId>(() =>
-    resolveModelForMode(defaultModel, mode)
-  );
-  const [thinkMode, setThinkMode] = useState<ThinkMode>(defaultThinkMode);
+  const thinkMode: ThinkMode = defaultThinkMode;
   const [prompt, setPrompt] = useState('');
   const [rawOutput, setRawOutput] = useState('');
   const [activeFileIndex, setActiveFileIndex] = useState(0);
@@ -202,16 +204,7 @@ export function CodeStudio({
 
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
-  const availableModels = getModelsForMode(mode);
-  const activeModel = resolveModelForMode(selectedModel, mode);
-
-  useEffect(() => {
-    setSelectedModel(resolveModelForMode(defaultModel, mode));
-  }, [defaultModel, mode]);
-
-  useEffect(() => {
-    setThinkMode(defaultThinkMode);
-  }, [defaultThinkMode]);
+  const activeModel = resolveModelForMode(defaultModel, mode);
 
   useEffect(() => {
     if (clearHistoryNonce > 0) {
@@ -284,7 +277,7 @@ export function CodeStudio({
 
       const res = await fetch('/api/ai/code', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(userName),
         signal: controller.signal,
         body: JSON.stringify({
           prompt: activePrompt,
@@ -401,72 +394,62 @@ export function CodeStudio({
             </div>
           </div>
 
-          {/* 3-Mode Thinking Toggle */}
-          <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-            <button
-              type="button"
-              onClick={() => setThinkMode('fast')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+          {/* Locked Thinking Indicator (Controlled in Settings) */}
+          <button
+            type="button"
+            onClick={() => onOpenSettings?.('ai')}
+            title={t.chat.lockedInSettings}
+            className={`flex items-center gap-1 p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle} hover:opacity-95 cursor-pointer`}
+          >
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'fast'
                   ? `${theme.accentBg} text-white`
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Zap className="w-3 h-3" />
               {t.code.quick}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThinkMode('deep')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+            </span>
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'deep'
                   ? 'bg-indigo-600 text-white'
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Brain className="w-3 h-3" />
               {t.code.thinkLong}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThinkMode('council')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+            </span>
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'council'
                   ? 'bg-emerald-600 text-white'
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Users className="w-3 h-3" />
               {t.code.council}
-            </button>
-          </div>
+            </span>
+            <Lock className={`w-3 h-3 mx-1 shrink-0 ${theme.textSecondary}`} />
+          </button>
         </div>
 
-        {/* Amberfire Model Selector */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-            {t.chat.modelLabel}
+        {/* Amberfire Model Indicator (Forwarded to Settings) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={`text-xs ${theme.textSecondary}`}>
+            {t.chat.modelLabel}: <strong className={theme.textPrimary}>{t.models[activeModel].name}</strong> ({t.models[activeModel].badge})
           </span>
-          <div className={`flex flex-wrap items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-            {availableModels.map((m) => {
-              const active = activeModel === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setSelectedModel(m.id)}
-                  title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    active
-                      ? `${theme.accentBg} text-white`
-                      : `${theme.textSecondary} hover:opacity-100`
-                  }`}
-                >
-                  {t.models[m.id].name}
-                </button>
-              );
-            })}
-          </div>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => onOpenSettings('ai')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.accentText} hover:opacity-100 inline-flex items-center gap-1.5 whitespace-nowrap`}
+            >
+              <Settings className="w-3 h-3" />
+              {t.chat.settingsForwardBtn}
+            </button>
+          )}
         </div>
 
         {/* Task Mode Selector */}
@@ -644,7 +627,7 @@ export function CodeStudio({
       </div>
 
       {/* Right Multi-File Code / Preview Viewport */}
-      <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col min-h-[600px] overflow-hidden`}>
+      <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col min-h-[740px] overflow-hidden`}>
         <div className={`px-5 py-3.5 border-b ${theme.border} flex flex-wrap items-center justify-between gap-3`}>
           <div className="flex items-center gap-2">
             <button
@@ -728,12 +711,12 @@ export function CodeStudio({
               title={t.code.preview}
               sandbox="allow-scripts"
               srcDoc={previewDoc}
-              className="w-full flex-1 min-h-[540px] bg-white"
+              className="w-full flex-1 min-h-[660px] bg-white"
             />
           ) : (
             <div className="flex-1 flex flex-col divide-y divide-slate-800/40">
               {activeFile ? (
-                <pre className="p-5 text-xs sm:text-sm font-mono overflow-x-auto bg-[#090D16] text-slate-100 leading-relaxed flex-1 max-h-[440px] overflow-y-auto">
+                <pre className="p-5 text-xs sm:text-sm font-mono overflow-x-auto bg-[#090D16] text-slate-100 leading-relaxed flex-1 max-h-[580px] overflow-y-auto">
                   <code>{activeFile.code}</code>
                 </pre>
               ) : null}

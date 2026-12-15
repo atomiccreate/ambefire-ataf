@@ -162,6 +162,7 @@ export interface UiTranslations {
     familySafetyGroups: string;
     workModeLabel: string;
     sponsorsLabel: string;
+    sponsorsChatterbotNote: string;
     youtubeLabel: string;
     turn18Auto: string;
     turn18Member: (name: string) => string;
@@ -269,6 +270,16 @@ export interface UiTranslations {
     errorTranscribe: string;
     errorEnhance: string;
     errorSpeech: string;
+    exportChat: string;
+    voiceDictate: string;
+    voiceListening: string;
+    voiceUnsupported: string;
+    settingsForwardBtn: string;
+    lockedInSettings: string;
+    lockedSignIn: string;
+    downloadPdf: string;
+    pdfReadyLabel: string;
+    aiBreakBanner: (secs: number) => string;
   };
   canvas: {
     title: string;
@@ -288,8 +299,16 @@ export interface UiTranslations {
     tabs: {
       ai: string;
       display: string;
+      workspace: string;
       data: string;
     };
+    accountModeTitle: string;
+    accountModeDesc: string;
+    workspaceUnlockedTitle: string;
+    workspaceGuestTitle: string;
+    workspaceUnlockedDesc: string;
+    workspaceGuestDesc: string;
+    openHubBtn: string;
     defaultModelTitle: string;
     defaultThinkingSpeed: string;
     quickTitle: string;
@@ -298,6 +317,8 @@ export interface UiTranslations {
     thinkLongDesc: string;
     councilTitle: string;
     councilDesc: string;
+    defaultFocusTitle: string;
+    defaultFocusDesc: string;
     aiExpression: string;
     exprAuto: string;
     exprAutoDesc: string;
@@ -435,6 +456,7 @@ export interface UiTranslations {
     signInRoast: string;
     gamesBubble: string;
     gameTitles: {
+      blackjack: string;
       battleship: string;
       uno: string;
       tictactoe: string;
@@ -646,21 +668,45 @@ export interface UiTranslations {
       doubleJumpStatus: string;
       forcedJumpStatus: string;
     };
-    reversi: {
+    blackjack: {
       title: string;
-      aiFlanking: string;
-      scoreLine: (p: number, ai: number, legal: number) => string;
-      newMatch: string;
-      you: string;
-      venexAi: string;
-      winBanner: (p: number, ai: number) => string;
-      lossBanner: (ai: number, p: number) => string;
-      drawBanner: (p: number) => string;
-      playAgain: string;
-      readyStatus: (lvl: string) => string;
-      aiPassedStatus: string;
-      youPassedStatus: string;
-      aiNoMovesStatus: string;
+      sub: (lvl: string) => string;
+      shoeLabel: (pct: number) => string;
+      bankrollLabel: string;
+      pts: string;
+      resetTable: string;
+      dealerLabel: (total: number, revealed: boolean) => string;
+      dealerIdle: string;
+      standAll17: string;
+      hitSoft17: string;
+      shoeTag: string;
+      placeBetPrompt: string;
+      dealerPlaying: string;
+      chooseAction: string;
+      reshuffledNotice: string;
+      yourSeat: string;
+      tableRules: string;
+      handLabel: (n: number) => string;
+      playerTotal: (total: number, soft: boolean) => string;
+      betTag: string;
+      outcomes: Record<'win' | 'loss' | 'push' | 'blackjack', string>;
+      coachLabel: string;
+      coachAdvice: (move: 'HIT' | 'STAND' | 'DOUBLE' | 'SPLIT') => string;
+      stakeLabel: string;
+      allIn: string;
+      refillAndDeal: string;
+      dealAgain: string;
+      dealBtn: string;
+      hitBtn: string;
+      standBtn: string;
+      doubleBtn: string;
+      splitBtn: string;
+      coachBtn: string;
+      readyTurn: (lvl: string) => string;
+      naturalWin: (net: number) => string;
+      roundWin: (net: number) => string;
+      roundLoss: (loss: number) => string;
+      roundPush: string;
     };
     modeArenaNote: Record<AccountMode, string>;
     uno: {
@@ -702,26 +748,6 @@ export interface UiTranslations {
       aiActionLog: (s: string) => string;
       youActionLog: (s: string) => string;
       colors: Record<'red' | 'amber' | 'green' | 'blue', string>;
-    };
-    mancala: {
-      title: string;
-      scoreLine: (p: number, ai: number, lvl: string) => string;
-      newMatch: string;
-      aiStore: string;
-      yourStore: string;
-      playAgain: string;
-      readyStatus: (lvl: string) => string;
-      winBanner: (p: number, ai: number) => string;
-      lossBanner: (ai: number, p: number) => string;
-      drawBanner: (p: number) => string;
-      aiPitLog: (pit: number) => string;
-      youPitLog: (pit: number) => string;
-      aiExtraTurn: string;
-      aiCaptured: (n: number) => string;
-      yourTurn: string;
-      youExtraTurn: string;
-      youCaptured: (n: number) => string;
-      aiThinking: string;
     };
     duel21: {
       title: string;
@@ -937,6 +963,33 @@ export interface UiTranslations {
     statuses: Record<AtomicPsdStatus, string>;
   };
   models: Record<AmberfireModelId, { name: string; badge: string; desc: string }>;
+  commandPalette: {
+    triggerBtn: string;
+    placeholder: string;
+    instantCalcLabel: string;
+    noMatches: string;
+    footerTip: string;
+    catGames: string;
+    catNavigate: string;
+    catModels: string;
+    catSpeed: string;
+    catModes: string;
+    actionBlackjack: string;
+    actionSettings: string;
+    switchModelPrefix: string;
+    switchSpeedPrefix: string;
+    switchModePrefix: string;
+    activeTag: string;
+  };
+  welcome: {
+    kicker: string;
+    headline: string;
+    subhead: string;
+    signInBtn: string;
+    continueGuestBtn: string;
+    guestHint: string;
+    highlights: Array<{ title: string; desc: string }>;
+  };
 }
 
 export const EN_TRANSLATIONS: UiTranslations = {
@@ -1013,6 +1066,8 @@ export const EN_TRANSLATIONS: UiTranslations = {
     familySafetyGroups: 'Family Safety Groups',
     workModeLabel: 'Work Mode',
     sponsorsLabel: 'Sponsors & ATAF Ecosystem:',
+    sponsorsChatterbotNote:
+      'ATAF using Amberfire models has created Chatterbot, which only has use in ChatterChap.',
     youtubeLabel: 'YouTube:',
     turn18Auto: 'Happy 18th Birthday! Amberfire automatically upgraded your account to Adult Mode.',
     turn18Member: (name) =>
@@ -1139,7 +1194,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     makeTableCodePrompt:
       'Summarize that clearly as a structured comparison table or runnable code example.',
     attachTooltip: 'Attach an image, screenshot, or text/code file',
-    micTooltip: 'Voice dictation (Gemini transcription)',
+    micTooltip: 'Voice dictation (Amberfire voice transcription)',
     micStopTooltip: 'Stop recording',
     transcribing: 'Transcribing...',
     enhanceTooltip: 'Enhance prompt with 1 click',
@@ -1168,6 +1223,17 @@ export const EN_TRANSLATIONS: UiTranslations = {
     errorTranscribe: 'Could not transcribe voice recording.',
     errorEnhance: 'Could not enhance prompt.',
     errorSpeech: 'Could not play voice synthesis.',
+    exportChat: 'Export .md',
+    voiceDictate: 'Voice dictation',
+    voiceListening: 'Listening... click to stop',
+    voiceUnsupported: 'Voice dictation is unavailable in this browser.',
+    settingsForwardBtn: 'Customize in Settings',
+    lockedInSettings: 'Locked in chat · Change in Settings',
+    lockedSignIn: 'Locked · Sign in to unlock Settings',
+    downloadPdf: 'Download PDF',
+    pdfReadyLabel: 'PDF Document Ready',
+    aiBreakBanner: (secs) =>
+      `AI is in high demand right now — please take a short break (${secs}s remaining).`,
   },
   canvas: {
     title: 'Amberfire Live Canvas',
@@ -1186,9 +1252,17 @@ export const EN_TRANSLATIONS: UiTranslations = {
     closeAria: 'Close settings',
     tabs: {
       ai: 'AI & Behavior',
-      display: 'Display & Sound',
+      display: 'Themes & Language',
+      workspace: 'Apps & ATAF Connect',
       data: 'Account & Data',
     },
+    accountModeTitle: 'Account Mode',
+    accountModeDesc: 'Switch between Kid-Safe Child, 18+ Adult, or Executive Work Mode.',
+    workspaceUnlockedTitle: 'Full Workspace Unlocked',
+    workspaceGuestTitle: 'Guest Access Active',
+    workspaceUnlockedDesc: 'Jump straight into ATAF Connect, Studios, Games, Themes, or Family Safety from Settings.',
+    workspaceGuestDesc: 'Sign in to unlock Code Studio, Roast Studio, Games Arena, Work Mode, Family Safety, and cloud sync.',
+    openHubBtn: 'Open',
     defaultModelTitle: 'Default AI Model',
     defaultThinkingSpeed: 'Default Thinking Speed',
     quickTitle: 'Quick',
@@ -1197,6 +1271,8 @@ export const EN_TRANSLATIONS: UiTranslations = {
     thinkLongDesc: 'Extended step-by-step reasoning & checks.',
     councilTitle: 'AI Council',
     councilDesc: '3 parallel specialists + consensus.',
+    defaultFocusTitle: 'Default Focus Lens',
+    defaultFocusDesc: 'Choose how Amberfire approaches chat answers, research, coding, or study help.',
     aiExpression: 'AI Expression',
     exprAuto: 'When Needed',
     exprAutoDesc: 'Smart mood & tone',
@@ -1227,7 +1303,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     signedInDesc:
       'Full access unlocked: Games, Code Studio, Work Mode, Roasts, Family Safety & cloud sync.',
     guestDesc:
-      'Chat and Themes available. Sign in to unlock Games, Code, Work, Roasts & Family Safety.',
+      'AI Chat is available as a guest. Sign in to unlock Settings, ATAF Connect, Games, Code, Work, Roasts & Family Safety.',
     manageAccount: 'Manage Account',
     signInUp: 'Sign In / Up',
     clearSavedChatsTitle: 'Clear Saved Local Chats',
@@ -1333,29 +1409,29 @@ export const EN_TRANSLATIONS: UiTranslations = {
   preview: {
     signInRequired: 'Sign In Required to Run & Save',
     guestGoodNews:
-      'Good news: AI Chat, Quick / Think Long / AI Council, Act As, Themes, and Settings work right now as a guest with zero login.',
+      'Good news: AI Chat works right now as a guest with zero login. Sign in to unlock Settings, ATAF Connect, Games, Code, and Work.',
     signInCreateBtn: 'Sign In / Create Account',
     openSettingsBtn: 'Open Settings',
     backToChatBtn: 'Back to AI Chat',
     interactivePreview: 'Interactive Guest Preview',
-    exploreHint: 'Explore the layout below — sign in to unlock live generation',
+    exploreHint: 'Explore the layout below — sign in to unlock live access',
     titles: {
       code: 'Code Studio Preview',
       roasts: 'Roast Studio Preview',
       games: 'Games Arena Preview',
       work: 'Work Mode Preview',
       family: 'Family Safety Preview',
-      connect: 'ATAF Connect',
+      connect: 'ATAF Connect Preview',
       chat: 'AI Chat',
       themes: 'Themes',
     },
     descs: {
       code: 'Generate any number of files in whatever language you type, with Quick, Think Long, or AI Council reasoning.',
       roasts: 'Pick your spice level from kid-safe silly jokes to savage comebacks and save favorites.',
-      games: 'Challenge Amberfire in UNO, Mancala, 21 Card Duel, Battleship, Chess, Checkers, Reversi / Othello, Connect 4, and Tic-Tac-Toe.',
+      games: 'Challenge Amberfire in Blackjack, UNO, 21 Card Duel, Battleship, Chess, Checkers, Connect 4, and Tic-Tac-Toe.',
       work: 'Draft executive summaries, action plans, emails, and technical reviews in clean workspaces.',
       family: 'Create parent-managed family groups, lock Child Mode under 18, and set daily play limits.',
-      connect: 'Already open for guests.',
+      connect: 'Sign in to connect Amberfire with ChatterChap, JanIsland, Atomic Typing, and Amber Bridge apps.',
       chat: 'Already open for guests.',
       themes: 'Already open for guests.',
     },
@@ -1367,8 +1443,9 @@ export const EN_TRANSLATIONS: UiTranslations = {
     signInGenCode: 'Sign In to Generate Code',
     sampleRoastBadge: 'Sample Roast',
     signInRoast: 'Sign In to Roast',
-    gamesBubble: '"Ready for a challenge! Sign in to play UNO, Mancala, 21 Duel, Battleship, Chess & more."',
+    gamesBubble: '"Ready for a challenge! Sign in to play Blackjack, UNO, 21 Duel, Battleship, Chess & more."',
     gameTitles: {
+      blackjack: 'Casino Blackjack vs AI',
       battleship: 'Tactical Battleship vs AI',
       uno: 'UNO vs Amberfire',
       tictactoe: 'Difficulty-Scaled Tic-Tac-Toe',
@@ -1376,7 +1453,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       connect4: 'Connect 4 Strategy Match',
     },
     gamesExtraDesc:
-      'Now includes UNO, Mancala, 21 Card Duel, Checkers, and Reversi / Othello vs AI with sound FX & match history.',
+      'Play 4-Deck Blackjack (Hit, Stand, Double, Split), UNO, 21 Card Duel, Battleship, Chess & Checkers vs AI with sound FX.',
     signInPlay: 'Sign In to Play Games',
     workToolsTitle: 'Work Tools & Controls',
     workBullets: [
@@ -1544,13 +1621,12 @@ export const EN_TRANSLATIONS: UiTranslations = {
   },
   games: {
     names: {
+      blackjack: 'Blackjack',
       uno: 'UNO',
-      mancala: 'Mancala',
       duel21: '21 Card Duel',
       battleship: 'Battleship',
       chess: 'Chess',
       checkers: 'Checkers',
-      reversi: 'Reversi / Othello',
       connect4: 'Connect 4',
       tictactoe: 'Tic-Tac-Toe',
     },
@@ -1669,21 +1745,58 @@ export const EN_TRANSLATIONS: UiTranslations = {
       doubleJumpStatus: 'Double jump available! Finish your capture chain.',
       forcedJumpStatus: 'A capture jump is available — choose a highlighted checker!',
     },
-    reversi: {
-      title: 'Reversi / Othello vs Amberfire',
-      aiFlanking: 'Amberfire is flanking discs...',
-      scoreLine: (p, ai, legal) => `You (Dark: ${p}) vs Amberfire (Light: ${ai}) · ${legal} legal moves`,
-      newMatch: 'New Match',
-      you: 'You',
-      venexAi: 'Amberfire',
-      winBanner: (p, ai) => `Victory! You beat Amberfire ${p}–${ai}!`,
-      lossBanner: (ai, p) => `Amberfire won ${ai}–${p}.`,
-      drawBanner: (p) => `Draw! Tied at ${p} discs each.`,
-      playAgain: 'Play Again',
-      readyStatus: (lvl) => `Reversi / Othello ready (AI ${lvl}). Corners are gold!`,
-      aiPassedStatus: 'Amberfire had no legal moves and passed back to you!',
-      youPassedStatus: 'You have no legal moves — Amberfire goes again!',
-      aiNoMovesStatus: 'Amberfire has no legal moves — your turn again!',
+    blackjack: {
+      title: 'Blackjack vs Amberfire',
+      sub: (lvl) => `4-Deck Shoe · Natural pays 3:2 (${lvl} AI)`,
+      shoeLabel: (pct) => `Shoe: ${pct}%`,
+      bankrollLabel: 'Stack',
+      pts: 'pts',
+      resetTable: 'Reset Table',
+      dealerLabel: (total, revealed) =>
+        revealed ? `Amberfire Dealer (Total: ${total})` : `Amberfire Dealer (Showing: ${total} + ?)`,
+      dealerIdle: 'Amberfire Dealer Ready',
+      standAll17: 'Dealer stands all 17',
+      hitSoft17: 'Dealer hits soft 17',
+      shoeTag: '4-DECK',
+      placeBetPrompt: 'Choose your virtual stake below and click Deal to begin.',
+      dealerPlaying: 'Dealer reveals hole card and draws...',
+      chooseAction: 'Hit, Stand, Double Down, or Split Pairs.',
+      reshuffledNotice: 'Fresh 4-deck shoe shuffled',
+      yourSeat: 'YOU',
+      tableRules: 'Virtual score chips only. Natural 21 pays 3:2. Double Down on any 2 cards or Split matching pairs.',
+      handLabel: (n) => `Hand ${n}`,
+      playerTotal: (total, soft) => `Total: ${total}${soft && total <= 21 ? ' (Soft)' : ''}`,
+      betTag: 'Stake',
+      outcomes: {
+        win: 'WIN',
+        loss: 'LOSS',
+        push: 'PUSH',
+        blackjack: 'BLACKJACK 3:2',
+      },
+      coachLabel: 'Basic Strategy Coach',
+      coachAdvice: (move) =>
+        move === 'SPLIT'
+          ? 'Optimal math says SPLIT this pair!'
+          : move === 'DOUBLE'
+          ? 'Optimal math says DOUBLE DOWN!'
+          : move === 'STAND'
+          ? 'Optimal math says STAND here.'
+          : 'Optimal math says HIT for another card.',
+      stakeLabel: 'Stake:',
+      allIn: 'All-In',
+      refillAndDeal: 'Refill 1,000 & Deal',
+      dealAgain: 'Deal Next Hand',
+      dealBtn: 'Deal Hand',
+      hitBtn: 'Hit',
+      standBtn: 'Stand',
+      doubleBtn: 'Double Down',
+      splitBtn: 'Split Pairs',
+      coachBtn: 'Coach Hint',
+      readyTurn: (lvl) => `Blackjack live (${lvl} AI) — make your play!`,
+      naturalWin: (net) => `Blackjack! Natural 21 pays +${net} pts!`,
+      roundWin: (net) => `You beat the dealer (+${net} pts)!`,
+      roundLoss: (loss) => `Dealer wins the hand (-${loss} pts).`,
+      roundPush: 'Push! Tied hand — stake returned.',
     },
     modeArenaNote: {
       child: 'Kid-Safe Playroom · Cheerful AI encouragement & parental time limits active.',
@@ -1734,26 +1847,6 @@ export const EN_TRANSLATIONS: UiTranslations = {
         green: 'Green',
         blue: 'Blue',
       },
-    },
-    mancala: {
-      title: 'Mancala vs Amberfire',
-      scoreLine: (p, ai, lvl) => `Your Store: ${p} · Amberfire Store: ${ai} · AI ${lvl}`,
-      newMatch: 'New Match',
-      aiStore: 'Amberfire',
-      yourStore: 'You',
-      playAgain: 'Play Again',
-      readyStatus: (lvl) => `Mancala ready (${lvl} AI). Land in your Store for a free turn or capture opposite pits!`,
-      winBanner: (p, ai) => `Victory! You won Mancala ${p}–${ai}!`,
-      lossBanner: (ai, p) => `Amberfire won Mancala ${ai}–${p}.`,
-      drawBanner: (p) => `Mancala draw! Tied at ${p} stones each.`,
-      aiPitLog: (pit) => `Amberfire sowed from pit A${pit}.`,
-      youPitLog: (pit) => `You sowed from pit P${pit}.`,
-      aiExtraTurn: 'Amberfire landed in its Store and gets another turn!',
-      aiCaptured: (n) => `Amberfire captured ${n} stones! Your turn.`,
-      yourTurn: 'Your turn — choose any non-empty bottom pit.',
-      youExtraTurn: 'Free turn! You landed right in your Store — sow again!',
-      youCaptured: (n) => `Nice capture! +${n} stones into your Store.`,
-      aiThinking: 'Amberfire is counting pits...',
     },
     duel21: {
       title: '21 Card Duel vs Amberfire',
@@ -2005,6 +2098,48 @@ export const EN_TRANSLATIONS: UiTranslations = {
       confirmed_issue: 'Confirmed Issue',
       dismissed: 'Dismissed',
     },
+  },
+  commandPalette: {
+    triggerBtn: 'Quick Jump',
+    placeholder: 'Jump to games, Settings, ATAF Connect, or type math like 15% of 480...',
+    instantCalcLabel: 'Instant Calc',
+    noMatches: 'No matching commands found.',
+    footerTip: 'Arrow keys to pick · Enter to run',
+    catGames: 'Games Arena',
+    catNavigate: 'Navigation & Studios',
+    catModels: 'Change Model (via Settings)',
+    catSpeed: 'Thinking Speed',
+    catModes: 'Switch Mode (via Settings)',
+    actionBlackjack: 'Play Blackjack vs Amberfire',
+    actionSettings: 'Open Settings Hub (Models · Themes · Language · Act As)',
+    switchModelPrefix: 'Model Settings:',
+    switchSpeedPrefix: 'Speed:',
+    switchModePrefix: 'Mode Settings:',
+    activeTag: 'ACTIVE',
+  },
+  welcome: {
+    kicker: 'Amberfire · ATAF Intelligence Platform',
+    headline: 'Enter Amberfire your way.',
+    subhead:
+      'Sign in to unlock Settings, ATAF Connect, Code Studio, Roast Studio, Games Arena, Work Mode, and Family Safety—or start in AI Chat right now as a guest.',
+    signInBtn: 'Sign In / Create Account',
+    continueGuestBtn: 'Continue as Guest',
+    guestHint:
+      'Guests can chat right away and Sign In anytime from the top bar to unlock Settings, ATAF Connect, and every studio.',
+    highlights: [
+      {
+        title: 'Tailored AI Models',
+        desc: 'Child-safe, Adult (AmberX, AmberV, FireX, FireV), and WorkVX configured in Settings.',
+      },
+      {
+        title: 'Unified Settings Hub',
+        desc: 'Change models, themes, languages, acting styles, and launch ATAF apps in one place.',
+      },
+      {
+        title: 'Voice, Code & Games',
+        desc: 'Voice dictation, Markdown chat export, live HTML canvas, Blackjack, UNO, Chess, and more.',
+      },
+    ],
   },
 };
 

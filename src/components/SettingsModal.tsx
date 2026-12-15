@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Zap,
@@ -18,12 +18,24 @@ import {
   Check,
   Bell,
   Cpu,
+  Code2,
+  Flame,
+  Gamepad2,
+  Briefcase,
+  Link2,
+  ShieldCheck,
+  MessageSquare,
+  Lock,
+  ArrowRight,
+  Compass,
 } from 'lucide-react';
 import {
   AccountMode,
   AiActStyle,
   AppLanguage,
+  AppSection,
   AppSettings,
+  ChatFocus,
   ExpressionLevel,
   ThemeDefinition,
 } from '../types';
@@ -32,8 +44,11 @@ import { getModelsForMode, resolveModelForMode } from '../models';
 import { DEFAULT_APP_SETTINGS } from '../settings';
 import { playCompletionDing } from '../utils/sound';
 
+export type SettingsTab = 'ai' | 'display' | 'workspace' | 'data';
+
 interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   theme: ThemeDefinition;
   settings: AppSettings;
@@ -44,13 +59,15 @@ interface SettingsModalProps {
   userName: string;
   userEmail: string;
   activeMode: AccountMode;
+  isAdultAccount?: boolean;
+  hideWorkMode?: boolean;
+  onSwitchMode: (mode: AccountMode) => void;
   onOpenThemes: () => void;
+  onNavigateSection: (section: AppSection) => void;
   onOpenAuth: () => void;
   onClearSavedChats: () => void;
   onClearCodeHistory: () => void;
 }
-
-type SettingsTab = 'ai' | 'display' | 'data';
 
 const PRESET_IDS: AiActStyle[] = [
   'balanced',
@@ -63,6 +80,7 @@ const PRESET_IDS: AiActStyle[] = [
 
 export function SettingsModal({
   isOpen,
+  initialTab = 'ai',
   onClose,
   theme,
   settings,
@@ -73,15 +91,25 @@ export function SettingsModal({
   userName,
   userEmail,
   activeMode,
+  isAdultAccount = true,
+  hideWorkMode = false,
+  onSwitchMode,
   onOpenThemes,
+  onNavigateSection,
   onOpenAuth,
   onClearSavedChats,
   onClearCodeHistory,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('ai');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [confirmClearCode, setConfirmClearCode] = useState(false);
   const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
 
@@ -99,6 +127,82 @@ export function SettingsModal({
   const availableModels = getModelsForMode(activeMode);
   const resolvedDefaultModel = resolveModelForMode(settings.defaultModel, activeMode);
 
+  const launchWorkspaceSection = (sec: AppSection, lockedForGuest = false) => {
+    onClose();
+    if (lockedForGuest && !isSignedIn) {
+      onOpenAuth();
+      return;
+    }
+    onNavigateSection(sec);
+  };
+
+  const workspaceItems: Array<{
+    id: AppSection;
+    title: string;
+    desc: string;
+    icon: React.ComponentType<{ className?: string }>;
+    requiresSignIn: boolean;
+    hidden?: boolean;
+  }> = [
+    {
+      id: 'connect',
+      title: t.nav.connect,
+      desc: 'Amber Bridge, ChatterChap, JanIsland & Atomic Typing',
+      icon: Link2,
+      requiresSignIn: false,
+    },
+    {
+      id: 'chat',
+      title: t.nav.chat,
+      desc: t.app.modeSummary[activeMode],
+      icon: MessageSquare,
+      requiresSignIn: false,
+    },
+    {
+      id: 'themes',
+      title: t.nav.themes,
+      desc: `${theme.name} · ${themeTagline}`,
+      icon: Palette,
+      requiresSignIn: false,
+    },
+    {
+      id: 'code',
+      title: t.nav.code,
+      desc: t.code.subtitle,
+      icon: Code2,
+      requiresSignIn: true,
+    },
+    {
+      id: 'roasts',
+      title: t.nav.roasts,
+      desc: t.roast.adultSub,
+      icon: Flame,
+      requiresSignIn: true,
+    },
+    {
+      id: 'games',
+      title: t.nav.games,
+      desc: 'Blackjack, UNO, 21 Duel, Battleship, Chess & Checkers',
+      icon: Gamepad2,
+      requiresSignIn: true,
+    },
+    {
+      id: 'work',
+      title: t.nav.work,
+      desc: t.work.subtitle,
+      icon: Briefcase,
+      requiresSignIn: true,
+      hidden: hideWorkMode,
+    },
+    {
+      id: 'family',
+      title: t.nav.family,
+      desc: t.app.familySafetyGroups,
+      icon: ShieldCheck,
+      requiresSignIn: true,
+    },
+  ];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
@@ -107,7 +211,7 @@ export function SettingsModal({
       aria-label={t.settings.title}
     >
       <div
-        className={`w-full max-w-2xl rounded-xl border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden max-h-[90vh] flex flex-col`}
+        className={`amber-modal-enter w-full max-w-4xl rounded-xl border ${theme.border} ${theme.bgSurface} ${theme.textPrimary} shadow-2xl overflow-hidden max-h-[92vh] min-h-[580px] flex flex-col`}
       >
         {/* Header */}
         <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border}`}>
@@ -129,11 +233,12 @@ export function SettingsModal({
         </div>
 
         {/* Category Tabs */}
-        <div className={`px-6 pt-3 pb-2 border-b ${theme.border} flex items-center gap-1.5`}>
+        <div className={`px-6 pt-3 pb-2 border-b ${theme.border} flex items-center gap-1.5 overflow-x-auto`}>
           {(
             [
               { id: 'ai', label: t.settings.tabs.ai },
               { id: 'display', label: t.settings.tabs.display },
+              { id: 'workspace', label: t.settings.tabs.workspace },
               { id: 'data', label: t.settings.tabs.data },
             ] as Array<{ id: SettingsTab; label: string }>
           ).map((tab) => (
@@ -141,7 +246,7 @@ export function SettingsModal({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === tab.id
                   ? `${theme.accentBg} text-white`
                   : `${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100`
@@ -179,9 +284,10 @@ export function SettingsModal({
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() =>
-                          onUpdateSettings({ ...settings, defaultModel: m.id })
-                        }
+                        onClick={() => {
+                          onUpdateSettings({ ...settings, defaultModel: m.id });
+                          notify(`${t.chat.modelLabel}: ${modelText.name}`);
+                        }}
                         className={`p-3 rounded-lg border text-left transition-colors ${
                           isSelected
                             ? `${theme.accentBg} text-white border-transparent`
@@ -221,9 +327,10 @@ export function SettingsModal({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateSettings({ ...settings, defaultThinkMode: 'fast' })
-                    }
+                    onClick={() => {
+                      onUpdateSettings({ ...settings, defaultThinkMode: 'fast' });
+                      notify(`${t.chat.thinkingLabel} ${t.chat.quick}`);
+                    }}
                     className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
                       settings.defaultThinkMode === 'fast'
                         ? `${theme.accentBg} text-white border-transparent`
@@ -245,9 +352,10 @@ export function SettingsModal({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateSettings({ ...settings, defaultThinkMode: 'deep' })
-                    }
+                    onClick={() => {
+                      onUpdateSettings({ ...settings, defaultThinkMode: 'deep' });
+                      notify(`${t.chat.thinkingLabel} ${t.chat.thinkLong}`);
+                    }}
                     className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
                       settings.defaultThinkMode === 'deep'
                         ? 'bg-indigo-600 text-white border-transparent'
@@ -269,9 +377,10 @@ export function SettingsModal({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateSettings({ ...settings, defaultThinkMode: 'council' })
-                    }
+                    onClick={() => {
+                      onUpdateSettings({ ...settings, defaultThinkMode: 'council' });
+                      notify(`${t.chat.thinkingLabel} ${t.chat.council}`);
+                    }}
                     className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
                       settings.defaultThinkMode === 'council'
                         ? 'bg-emerald-600 text-white border-transparent'
@@ -290,6 +399,41 @@ export function SettingsModal({
                       </div>
                     </div>
                   </button>
+                </div>
+              </div>
+
+              {/* Default Focus Lens */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <Compass className="w-3.5 h-3.5 text-blue-500" />
+                  <label className="text-xs font-bold font-display">
+                    {t.settings.defaultFocusTitle}
+                  </label>
+                </div>
+                <p className={`text-[11px] ${theme.textSecondary}`}>
+                  {t.settings.defaultFocusDesc}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {(['general', 'research', 'compare', 'code', 'study'] as ChatFocus[]).map((focusOpt) => {
+                    const active = settings.defaultFocus === focusOpt;
+                    return (
+                      <button
+                        key={focusOpt}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({ ...settings, defaultFocus: focusOpt });
+                          notify(`${t.chat.focusLabel} ${t.chat.focuses[focusOpt]}`);
+                        }}
+                        className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center transition-colors ${
+                          active
+                            ? `${theme.accentBg} text-white border-transparent`
+                            : `${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`
+                        }`}
+                      >
+                        {t.chat.focuses[focusOpt]}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -338,7 +482,20 @@ export function SettingsModal({
 
               {/* Acting Style Presets & Custom Instruction */}
               <div className="space-y-2.5">
-                <label className="text-xs font-bold font-display block">{t.settings.howVenexActs}</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold font-display block">{t.settings.howVenexActs}</label>
+                  {(settings.behavior.style !== 'balanced' || settings.behavior.customInstruction.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ ...settings, behavior: DEFAULT_APP_SETTINGS.behavior })
+                      }
+                      className={`text-xs font-medium ${theme.accentText} hover:underline`}
+                    >
+                      {t.common.reset}
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {PRESET_IDS.map((presetId) => {
                     const preset = t.chat.presets[presetId];
@@ -420,6 +577,52 @@ export function SettingsModal({
 
           {activeTab === 'display' && (
             <div className="space-y-4">
+              {/* Account Mode Switcher */}
+              <div
+                className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} space-y-2.5`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Compass className="w-4 h-4 text-blue-500 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold">{t.settings.accountModeTitle}</div>
+                    <div className={`text-[11px] ${theme.textSecondary}`}>
+                      {t.settings.accountModeDesc}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['child', 'adult', 'work'] as AccountMode[]).map((m) => {
+                    const blocked =
+                      (!isSignedIn && m === 'work') ||
+                      (m === 'work' && hideWorkMode) ||
+                      (m !== 'child' && !isAdultAccount);
+                    const active = activeMode === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          onSwitchMode(m);
+                          if (!blocked) {
+                            notify(`${t.nav.mode}: ${t.modes[m].toUpperCase()}`);
+                          }
+                        }}
+                        className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center justify-center gap-1.5 ${
+                          active
+                            ? `${theme.accentBg} text-white border-transparent`
+                            : blocked
+                            ? `opacity-55 ${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                            : `${theme.border} ${theme.bgSurface} ${theme.textPrimary}`
+                        }`}
+                      >
+                        <span className="capitalize">{t.modes[m]}</span>
+                        {blocked && <Lock className="w-3 h-3 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Language Selector */}
               <div
                 className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}
@@ -596,6 +799,77 @@ export function SettingsModal({
                 >
                   {settings.reduceMotion ? t.common.on : t.common.off}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'workspace' && (
+            <div className="space-y-4">
+              {/* Unlock Status / Guest Sign In Banner */}
+              <div
+                className={`p-4 rounded-xl border ${
+                  isSignedIn
+                    ? 'border-emerald-500/40 bg-emerald-500/10'
+                    : 'border-amber-500/40 bg-amber-500/10'
+                } flex flex-wrap items-center justify-between gap-3`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-xs font-bold font-display">
+                    {isSignedIn
+                      ? t.settings.workspaceUnlockedTitle
+                      : t.settings.workspaceGuestTitle}
+                  </div>
+                  <p className={`text-[11px] ${theme.textSecondary}`}>
+                    {isSignedIn
+                      ? t.settings.workspaceUnlockedDesc
+                      : t.settings.workspaceGuestDesc}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAuth();
+                  }}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} ${theme.accentHover} text-white whitespace-nowrap shrink-0`}
+                >
+                  {isSignedIn ? t.settings.manageAccount : t.settings.signInUp}
+                </button>
+              </div>
+
+              {/* Direct App & ATAF Connect Launcher Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {workspaceItems
+                  .filter((item) => !item.hidden)
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const locked = item.requiresSignIn && !isSignedIn;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => launchWorkspaceSection(item.id, locked)}
+                        className={`p-3.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-3 ${theme.border} ${theme.bgSubtle} hover:opacity-90`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${theme.accentText}`} />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold font-display flex items-center gap-1.5">
+                              <span className="truncate">{item.title}</span>
+                              {locked && <Lock className="w-3 h-3 opacity-70 shrink-0" />}
+                            </div>
+                            <p className={`text-[11px] line-clamp-2 mt-0.5 ${theme.textSecondary}`}>
+                              {item.desc}
+                            </p>
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 ${theme.accentText}`}>
+                          {locked ? t.settings.signInUp : t.settings.openHubBtn}
+                          <ArrowRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
           )}

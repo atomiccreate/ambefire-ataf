@@ -3,6 +3,7 @@ import { Flame, Copy, Trash2, ShieldAlert, Check } from 'lucide-react';
 import { AccountMode, AppLanguage, RoastSpice, SavedRoast, ThemeDefinition } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
+import { getAiUserHeaders } from '../utils/userRateKey';
 
 interface RoastStudioProps {
   mode: AccountMode;
@@ -57,7 +58,7 @@ export function RoastStudio({
     try {
       const res = await fetch('/api/ai/roast', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(),
         body: JSON.stringify({
           target: target.trim(),
           context: context.trim(),

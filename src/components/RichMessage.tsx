@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Copy, Eye } from 'lucide-react';
+import { Check, Copy, Eye, FileDown } from 'lucide-react';
 import { AppLanguage, ChatSource, ThemeDefinition } from '../types';
 import { getTranslations } from '../i18n';
+import { downloadMarkdownAsPdf, extractPdfSpec } from '../utils/pdf';
 
 interface RichMessageProps {
   text: string;
@@ -346,14 +347,18 @@ export const RichMessage = React.memo(function RichMessage({
   language = 'en',
   onOpenCanvas,
 }: RichMessageProps) {
+  const t = getTranslations(language);
+  const pdfSpec = extractPdfSpec(text);
+  const displayText = pdfSpec.hasPdfDirective ? pdfSpec.bodyText : text;
+
   const segments: Array<{ type: 'text' | 'code'; content: string; lang?: string }> = [];
   const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)(?:```|$)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = fenceRegex.exec(text)) !== null) {
+  while ((match = fenceRegex.exec(displayText)) !== null) {
     if (match.index > lastIdx) {
-      segments.push({ type: 'text', content: text.slice(lastIdx, match.index) });
+      segments.push({ type: 'text', content: displayText.slice(lastIdx, match.index) });
     }
     segments.push({
       type: 'code',
@@ -363,16 +368,41 @@ export const RichMessage = React.memo(function RichMessage({
     lastIdx = fenceRegex.lastIndex;
   }
 
-  if (lastIdx < text.length) {
-    segments.push({ type: 'text', content: text.slice(lastIdx) });
+  if (lastIdx < displayText.length) {
+    segments.push({ type: 'text', content: displayText.slice(lastIdx) });
   }
 
   if (segments.length === 0) {
-    segments.push({ type: 'text', content: text });
+    segments.push({ type: 'text', content: displayText });
   }
 
   return (
     <div className="space-y-1 text-sm">
+      {pdfSpec.hasPdfDirective && (
+        <div
+          className={`mb-2.5 p-3 rounded-lg border ${theme.border} ${theme.bgSurface} flex flex-wrap items-center justify-between gap-2`}
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-500">
+              {t.chat.pdfReadyLabel}
+            </div>
+            <div className="text-xs font-bold font-display truncate">{pdfSpec.title}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              downloadMarkdownAsPdf({
+                title: pdfSpec.title,
+                content: pdfSpec.bodyText,
+              })
+            }
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0`}
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            {t.chat.downloadPdf}
+          </button>
+        </div>
+      )}
       {segments.map((seg, idx) =>
         seg.type === 'code' ? (
           <CodeBlock

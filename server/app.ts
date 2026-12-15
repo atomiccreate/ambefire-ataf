@@ -83,7 +83,7 @@ function resolveApiKey(): string {
   const keys = resolveCandidateApiKeys();
   if (keys.length === 0) {
     throw new Error(
-      'No GEMINI_API_KEY is configured. Please add one in Settings > Secrets or Vercel Environment Variables.'
+      'AI service key is missing. Please add one in Settings > Secrets or server environment variables.'
     );
   }
   return keys[0];
@@ -327,18 +327,80 @@ function isAuthKeyError(err: unknown): boolean {
   );
 }
 
+const AI_DEMAND_BREAK_MSG =
+  'AI is in high demand right now — please take a short break and try again in a few seconds.';
+
+const USER_WINDOW_MS = 45_000;
+const USER_MAX_REQUESTS = 7;
+const USER_REST_MS = 35_000;
+const userDemandState = new Map<string, { timestamps: number[]; restUntil: number }>();
+
+function getRequestUserKey(req: Request): string {
+  const explicit = req.header('x-amberfire-user')?.trim();
+  if (explicit) return explicit.slice(0, 80);
+  const forwarded = req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  const ip = forwarded || req.ip || 'anonymous';
+  return `ip:${ip.slice(0, 64)}`;
+}
+
+function enforcePerUserRest(req: Request, res: Response): boolean {
+  const key = getRequestUserKey(req);
+  const now = Date.now();
+  let entry = userDemandState.get(key);
+  if (!entry) {
+    entry = { timestamps: [], restUntil: 0 };
+    userDemandState.set(key, entry);
+  }
+
+  if (now < entry.restUntil) {
+    const retryAfterSec = Math.max(1, Math.ceil((entry.restUntil - now) / 1000));
+    res.status(429).json({
+      error: `${AI_DEMAND_BREAK_MSG} (${retryAfterSec}s)`,
+      retryAfterSec,
+      aiRest: true,
+    });
+    return false;
+  }
+
+  entry.timestamps = entry.timestamps.filter((t) => now - t < USER_WINDOW_MS);
+  entry.timestamps.push(now);
+
+  if (entry.timestamps.length > USER_MAX_REQUESTS) {
+    entry.restUntil = now + USER_REST_MS;
+    entry.timestamps = [];
+    const retryAfterSec = Math.ceil(USER_REST_MS / 1000);
+    res.status(429).json({
+      error: `${AI_DEMAND_BREAK_MSG} (${retryAfterSec}s)`,
+      retryAfterSec,
+      aiRest: true,
+    });
+    return false;
+  }
+
+  if (userDemandState.size > 1500) {
+    for (const [k, v] of userDemandState) {
+      if (v.restUntil <= now && v.timestamps.every((t) => now - t >= USER_WINDOW_MS)) {
+        userDemandState.delete(k);
+      }
+    }
+  }
+
+  return true;
+}
+
 function formatCleanApiError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    return 'AI rate limit temporarily reached. Please wait a moment or check your billing/quota in Settings > Secrets.';
+    return AI_DEMAND_BREAK_MSG;
   }
-  if (raw.includes('No GEMINI_API_KEY is configured')) {
-    return raw;
+  if (raw.includes('AI service key is missing') || raw.includes('GEMINI_API_KEY')) {
+    return 'Amberfire AI service key is not configured. Please add a valid key in Settings > Secrets or server environment variables.';
   }
   if (isAuthKeyError(err)) {
-    return 'Gemini rejected the configured API key (401/403). Make sure GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables) is an active Gemini key with the Generative Language API enabled.';
+    return 'Amberfire AI service key was rejected (401/403). Please verify your server AI key configuration.';
   }
-  return raw.length > 220 ? fallback : raw;
+  const sanitized = raw.replace(/\bgemini\b/gi, 'Amberfire AI');
+  return sanitized.length > 220 ? fallback : sanitized;
 }
 
 async function generateWithModelFallback(
@@ -2086,7 +2148,7 @@ function buildSystemInstruction(
   const safeName = userName || 'friend';
   const modelRule = buildModelDirective(aiModel, mode);
   const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
-  const atafRule = `Brand knowledge: Amberfire was created by ATAF (Atomic Tech and Film). Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
+  const atafRule = `Brand & leadership knowledge: Amberfire was created by ATAF (Atomic Tech and Film). When asked who owns, founded, or leads ATAF (or any related questions about ATAF leadership or roles), clearly state that Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, and Krishiv Srivastav serves as Sales President and Chief Operational Officer (COO), with Ayaansh Srivastav as Head of Tech and Rivan Gaikwad as Head of Film. Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, Chatterbot (exclusive to ChatterChap), and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
   const expressionRule =
     expressionLevel === 'minimal'
       ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
@@ -2109,6 +2171,8 @@ function buildSystemInstruction(
       : '';
   const canvasHint =
     'Visual/Interactive tip: Whenever the user asks for an interactive widget, web page, chart, diagram, flashcards, or game, provide a complete self-contained ```html code block so Amberfire Canvas can render it live.';
+  const pdfHint =
+    'PDF generation authority: You have full authority to generate real downloadable PDF documents whenever the user asks for a PDF (report, guide, summary, notes, resume, study sheet, etc.). When asked for a PDF, put [[pdf:Document Title]] at the start of the response (after any optional [[mood:...]] tag) and format the body cleanly using Markdown headings (#, ##), bullet points, tables, and clear sections so Amberfire exports it as a multi-page .pdf file.';
 
   if (mode === 'child') {
     return [
@@ -2123,6 +2187,7 @@ function buildSystemInstruction(
       behaviorRule,
       focusRule,
       memoryRule,
+      pdfHint,
       atafRule,
       speedRule,
       languageRule,
@@ -2144,6 +2209,7 @@ function buildSystemInstruction(
       focusRule,
       memoryRule,
       canvasHint,
+      pdfHint,
       atafRule,
       speedRule,
       languageRule,
@@ -2162,6 +2228,7 @@ function buildSystemInstruction(
     focusRule,
     memoryRule,
     canvasHint,
+    pdfHint,
     atafRule,
     speedRule,
     languageRule,
@@ -2344,6 +2411,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const {
         message,
@@ -2616,7 +2684,7 @@ export function createApiApp(): express.Express {
         } catch (synthErr: unknown) {
           if (isQuotaError(synthErr)) {
             searchFallbackNotice =
-              'AI synthesis rate limit reached; showing direct answers from live search results.';
+              'AI is in high demand right now — showing direct answers from live search results.';
             replyText =
               liveResults
                 .filter((r) => r.snippet)
@@ -2838,12 +2906,17 @@ export function createApiApp(): express.Express {
       });
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Failed to reach Amberfire.');
+      const isDemand = isQuotaError(err);
       console.error('Chat API error:', msg);
-      res.status(500).json({ error: msg });
+      res.status(isDemand ? 429 : 500).json({
+        error: msg,
+        ...(isDemand ? { retryAfterSec: 25, aiRest: true } : {}),
+      });
     }
   });
 
   app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const {
         message,
@@ -3460,10 +3533,14 @@ export function createApiApp(): express.Express {
       res.end();
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Failed to reach Amberfire.');
+      const isDemand = isQuotaError(err);
       if (!res.headersSent) {
-        res.status(500).json({ error: msg });
+        res.status(isDemand ? 429 : 500).json({
+          error: msg,
+          ...(isDemand ? { retryAfterSec: 25, aiRest: true } : {}),
+        });
       } else {
-        res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: msg, ...(isDemand ? { retryAfterSec: 25, aiRest: true } : {}) })}\n\n`);
         res.end();
       }
     }
@@ -3496,6 +3573,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/code', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const {
         prompt,
@@ -3565,6 +3643,7 @@ export function createApiApp(): express.Express {
 
       const systemInstruction = [
         `You are Amberfire Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        `If asked about ATAF ownership or leadership: Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, and Krishiv Srivastav is Sales President and Chief Operational Officer (COO), with Ayaansh as Head of Tech and Rivan as Head of Film.`,
         modelDirective,
         langRule,
         fileCountRule,
@@ -3593,17 +3672,22 @@ export function createApiApp(): express.Express {
       res.end();
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Failed to generate code.');
+      const isDemand = isQuotaError(err);
       console.error('Code API error:', msg);
       if (!res.headersSent) {
-        res.status(500).json({ error: msg });
+        res.status(isDemand ? 429 : 500).json({
+          error: msg,
+          ...(isDemand ? { retryAfterSec: 25, aiRest: true } : {}),
+        });
       } else {
-        res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: msg, ...(isDemand ? { retryAfterSec: 25, aiRest: true } : {}) })}\n\n`);
         res.end();
       }
     }
   });
 
   app.post('/api/ai/roast', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const {
         target,
@@ -3847,6 +3931,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const { text, mode = 'adult' } = req.body ?? {};
       if (!text || typeof text !== 'string' || !text.trim()) {
@@ -3906,6 +3991,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const { audioBase64, mimeType = 'audio/webm', language = '' } = req.body ?? {};
       if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 4_500_000) {
@@ -3960,6 +4046,7 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/ai/enhance-prompt', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
     try {
       const { prompt, focus = 'general', language = 'English', mode = 'adult' } = req.body ?? {};
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {

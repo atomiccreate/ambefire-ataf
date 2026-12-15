@@ -13,7 +13,7 @@ import {
   Clock,
   FileCode2,
   UserCheck,
-  Settings,
+  Link2,
 } from 'lucide-react';
 import { AppLanguage, AppSection, RoastSpice, ThemeDefinition } from '../types';
 import { getTranslations } from '../i18n';
@@ -24,7 +24,6 @@ interface GuestFeaturePreviewProps {
   theme: ThemeDefinition;
   language?: AppLanguage;
   onSignIn: () => void;
-  onOpenSettings: () => void;
   onGoToChat: () => void;
 }
 
@@ -82,12 +81,11 @@ export function GuestFeaturePreview({
   theme,
   language = 'en',
   onSignIn,
-  onOpenSettings,
   onGoToChat,
 }: GuestFeaturePreviewProps) {
   const [previewFileIdx, setPreviewFileIdx] = useState(0);
   const [previewSpice, setPreviewSpice] = useState<RoastSpice>('playful');
-  const [previewGame, setPreviewGame] = useState<'battleship' | 'uno' | 'tictactoe' | 'chess' | 'connect4'>('uno');
+  const [previewGame, setPreviewGame] = useState<'blackjack' | 'uno' | 'battleship' | 'tictactoe' | 'chess' | 'connect4'>('blackjack');
 
   const t = getTranslations(language);
 
@@ -97,7 +95,7 @@ export function GuestFeaturePreview({
     games: Gamepad2,
     work: Briefcase,
     family: ShieldCheck,
-    connect: Sparkles,
+    connect: Link2,
     chat: Sparkles,
     themes: Sparkles,
   };
@@ -134,14 +132,6 @@ export function GuestFeaturePreview({
           >
             <UserCheck className="w-4 h-4" />
             {t.preview.signInCreateBtn}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className={`px-3.5 py-2.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} inline-flex items-center gap-1.5 whitespace-nowrap`}
-          >
-            <Settings className="w-3.5 h-3.5" />
-            {t.preview.openSettingsBtn}
           </button>
           <button
             type="button"
@@ -274,6 +264,7 @@ export function GuestFeaturePreview({
                 <div className="flex flex-wrap items-center gap-2">
                   {(
                     [
+                      { id: 'blackjack', label: t.games.names.blackjack },
                       { id: 'uno', label: t.games.names.uno },
                       { id: 'battleship', label: t.games.names.battleship },
                       { id: 'chess', label: t.games.names.chess },
@@ -304,6 +295,20 @@ export function GuestFeaturePreview({
               </div>
 
               <div className={`rounded-xl border ${theme.border} ${theme.bgSubtle} p-6 flex flex-col sm:flex-row items-center justify-between gap-6`}>
+                {previewGame === 'blackjack' && (
+                  <div className="p-4 rounded-xl bg-[#0F5132] border border-emerald-500/35 flex items-center justify-center gap-2.5 w-48 shrink-0">
+                    <div className="w-14 h-20 rounded-lg border-2 border-slate-200 bg-white text-slate-900 p-1.5 flex flex-col justify-between shadow-lg -rotate-6">
+                      <span className="text-[10px] font-black">A♠</span>
+                      <span className="text-xl font-black self-center">♠</span>
+                      <span className="text-[10px] font-black self-end rotate-180">A♠</span>
+                    </div>
+                    <div className="w-14 h-20 rounded-lg border-2 border-slate-200 bg-white text-red-600 p-1.5 flex flex-col justify-between shadow-lg rotate-6">
+                      <span className="text-[10px] font-black">K♥</span>
+                      <span className="text-xl font-black self-center">♥</span>
+                      <span className="text-[10px] font-black self-end rotate-180">K♥</span>
+                    </div>
+                  </div>
+                )}
                 {previewGame === 'uno' && (
                   <div className="p-4 rounded-xl bg-[#0F2B24] border border-emerald-500/35 flex items-center justify-center gap-2.5 w-48 shrink-0">
                     <div className="w-14 h-20 rounded-lg border-2 border-rose-300/80 bg-gradient-to-br from-rose-600 to-red-700 text-white p-1.5 flex flex-col justify-between shadow-lg -rotate-6">
@@ -472,6 +477,37 @@ export function GuestFeaturePreview({
                   className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
                 >
                   {t.preview.signInFamily}
+                </button>
+              </div>
+            </div>
+          )}
+          {section === 'connect' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className={`p-5 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2`}>
+                <div className="text-sm font-bold font-display">ChatterChap</div>
+                <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
+                  {t.connect.builtInDescs.chatterchap}
+                </p>
+              </div>
+              <div className={`p-5 rounded-xl border ${theme.border} ${theme.bgSubtle} space-y-2`}>
+                <div className="text-sm font-bold font-display">JanIsland & Atomic Typing</div>
+                <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
+                  {t.connect.builtInDescs.janisland}
+                </p>
+              </div>
+              <div className={`p-5 rounded-xl border ${theme.border} ${theme.bgSubtle} flex flex-col justify-between gap-3`}>
+                <div className="space-y-1">
+                  <div className="text-sm font-bold font-display">Amber Bridge</div>
+                  <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>
+                    {t.preview.descs.connect}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white self-start`}
+                >
+                  {t.preview.signInCreateBtn}
                 </button>
               </div>
             </div>

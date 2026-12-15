@@ -10,12 +10,17 @@ import {
   Brain,
   Users,
   ExternalLink,
+  Settings,
+  Lock,
+  FileDown,
 } from 'lucide-react';
 import { AiBehaviorConfig, AmberfireModelId, AppLanguage, ChatSource, ThemeDefinition, ThinkMode } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
-import { getModelsForMode, resolveModelForMode } from '../models';
+import { resolveModelForMode } from '../models';
 import { RichMessage } from './RichMessage';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
+import { downloadMarkdownAsPdf } from '../utils/pdf';
+import { getAiUserHeaders } from '../utils/userRateKey';
 
 interface WorkWorkspaceProps {
   theme: ThemeDefinition;
@@ -25,6 +30,7 @@ interface WorkWorkspaceProps {
   defaultThinkMode?: ThinkMode;
   behavior?: AiBehaviorConfig;
   completionDing?: boolean;
+  onOpenSettings?: (tab?: 'ai' | 'display' | 'workspace' | 'data') => void;
 }
 
 type WorkToolId = 'summary' | 'email' | 'review' | 'priority';
@@ -44,12 +50,9 @@ export function WorkWorkspace({
   defaultThinkMode = 'fast',
   behavior,
   completionDing = true,
+  onOpenSettings,
 }: WorkWorkspaceProps) {
   const [selectedToolId, setSelectedToolId] = useState<WorkToolId>('summary');
-  const [selectedModel, setSelectedModel] = useState<AmberfireModelId>(() =>
-    resolveModelForMode(defaultModel, 'work')
-  );
-  const [thinkMode, setThinkMode] = useState<ThinkMode>(defaultThinkMode);
   const [promptInput, setPromptInput] = useState('');
   const [output, setOutput] = useState('');
   const [sources, setSources] = useState<ChatSource[]>([]);
@@ -58,16 +61,8 @@ export function WorkWorkspace({
   const [statusNote, setStatusNote] = useState('');
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
-  const availableModels = getModelsForMode('work');
-  const activeModel = resolveModelForMode(selectedModel, 'work');
-
-  useEffect(() => {
-    setSelectedModel(resolveModelForMode(defaultModel, 'work'));
-  }, [defaultModel]);
-
-  useEffect(() => {
-    setThinkMode(defaultThinkMode);
-  }, [defaultThinkMode]);
+  const activeModel = resolveModelForMode(defaultModel, 'work');
+  const thinkMode: ThinkMode = defaultThinkMode;
 
   const activeTemplate = t.work.templates[selectedToolId];
 
@@ -84,7 +79,7 @@ export function WorkWorkspace({
     try {
       const res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAiUserHeaders(userName),
         body: JSON.stringify({
           message: `[${activeTemplate.label}] ${promptInput.trim()}`,
           mode: 'work',
@@ -181,71 +176,61 @@ export function WorkWorkspace({
             </div>
           </div>
 
-          <div className={`flex items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-            <button
-              type="button"
-              onClick={() => setThinkMode('fast')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+          <button
+            type="button"
+            onClick={() => onOpenSettings?.('ai')}
+            title={t.chat.lockedInSettings}
+            className={`flex items-center gap-1 p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle} hover:opacity-95 cursor-pointer`}
+          >
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'fast'
                   ? `${theme.accentBg} text-white`
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Zap className="w-3 h-3" />
               {t.work.quick}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThinkMode('deep')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+            </span>
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'deep'
                   ? 'bg-indigo-600 text-white'
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Brain className="w-3 h-3" />
               {t.work.thinkLong}
-            </button>
-            <button
-              type="button"
-              onClick={() => setThinkMode('council')}
-              className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+            </span>
+            <span
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 whitespace-nowrap ${
                 thinkMode === 'council'
                   ? 'bg-emerald-600 text-white'
-                  : `${theme.textSecondary} hover:opacity-100`
+                  : `${theme.textSecondary} opacity-65`
               }`}
             >
               <Users className="w-3 h-3" />
               {t.work.council}
-            </button>
-          </div>
+            </span>
+            <Lock className={`w-3 h-3 mx-1 shrink-0 ${theme.textSecondary}`} />
+          </button>
         </div>
 
-        {/* Amberfire Work Model Selector (All 4 + WorkVX) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textSecondary}`}>
-            {t.chat.modelLabel}
+        {/* Amberfire Model Indicator (Forwarded to Settings) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={`text-xs ${theme.textSecondary}`}>
+            {t.chat.modelLabel}: <strong className={theme.textPrimary}>{t.models[activeModel].name}</strong> ({t.models[activeModel].badge})
           </span>
-          <div className={`flex flex-wrap items-center p-0.5 rounded-lg border ${theme.border} ${theme.bgSubtle}`}>
-            {availableModels.map((m) => {
-              const active = activeModel === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setSelectedModel(m.id)}
-                  title={`${t.models[m.id].name} (${t.models[m.id].badge}) — ${t.models[m.id].desc}`}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    active
-                      ? `${theme.accentBg} text-white`
-                      : `${theme.textSecondary} hover:opacity-100`
-                  }`}
-                >
-                  {t.models[m.id].name}
-                </button>
-              );
-            })}
-          </div>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => onOpenSettings('ai')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.accentText} hover:opacity-100 inline-flex items-center gap-1.5 whitespace-nowrap`}
+            >
+              <Settings className="w-3 h-3" />
+              {t.chat.settingsForwardBtn}
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -294,14 +279,31 @@ export function WorkWorkspace({
         </form>
       </div>
 
-      <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} p-6 min-h-[420px] flex flex-col`}>
-        <div className={`pb-3 mb-4 border-b ${theme.border} flex items-center justify-between`}>
+      <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} p-6 min-h-[660px] flex flex-col`}>
+        <div className={`pb-3 mb-4 border-b ${theme.border} flex flex-wrap items-center justify-between gap-2`}>
           <h3 className="text-base font-bold font-display">
             {activeTemplate.label} {t.work.outputSuffix}
           </h3>
-          <span className={`text-xs ${theme.textSecondary}`}>
-            {t.models[activeModel].name} · Executive Slate
-          </span>
+          <div className="flex items-center gap-2">
+            {output && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadMarkdownAsPdf({
+                    title: activeTemplate.label,
+                    content: output,
+                  })
+                }
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} hover:opacity-90 inline-flex items-center gap-1`}
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                {t.chat.downloadPdf}
+              </button>
+            )}
+            <span className={`text-xs ${theme.textSecondary}`}>
+              {t.models[activeModel].name} · Executive Slate
+            </span>
+          </div>
         </div>
         {output ? (
           <div className="flex-1 space-y-4">

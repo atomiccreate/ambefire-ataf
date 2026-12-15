@@ -1,10 +1,11 @@
-import { AiActStyle, AmberfireModelId, AppSettings, ExpressionLevel } from './types';
+import { AiActStyle, AmberfireModelId, AppSettings, ChatFocus, ExpressionLevel } from './types';
 
 export const SETTINGS_STORAGE_PREFIX = 'vexel_ai_settings_v1_';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultModel: 'amberx',
   defaultThinkMode: 'fast',
+  defaultFocus: 'general',
   behavior: {
     style: 'balanced',
     customInstruction: '',
@@ -35,6 +36,8 @@ const VALID_STYLES = new Set<AiActStyle>([
 ]);
 
 const VALID_EXPRESSIONS = new Set<ExpressionLevel>(['auto', 'expressive', 'minimal']);
+
+const VALID_FOCUSES = new Set<ChatFocus>(['general', 'research', 'compare', 'code', 'study']);
 
 export function loadAppSettings(storageKey: string): AppSettings {
   try {
@@ -79,6 +82,10 @@ export function loadAppSettings(storageKey: string): AppSettings {
         parsed.defaultThinkMode === 'deep' || parsed.defaultThinkMode === 'council'
           ? parsed.defaultThinkMode
           : 'fast',
+      defaultFocus:
+        parsed.defaultFocus && VALID_FOCUSES.has(parsed.defaultFocus)
+          ? parsed.defaultFocus
+          : 'general',
       behavior: {
         style:
           parsed.behavior?.style && VALID_STYLES.has(parsed.behavior.style)

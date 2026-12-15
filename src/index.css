@@ -88,6 +88,76 @@
   animation: venex-think-breath 1.4s ease-in-out infinite;
 }
 
+@keyframes amber-enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes amber-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes amber-bolt-float {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.04);
+  }
+}
+
+@keyframes amber-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.amber-section-enter {
+  animation: amber-enter-up 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.amber-modal-enter {
+  animation: amber-modal-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.amber-bolt-float {
+  animation: amber-bolt-float 3.2s ease-in-out infinite;
+}
+
+.amber-stagger-1 {
+  animation: amber-stagger-in 0.38s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
+}
+
+.amber-stagger-2 {
+  animation: amber-stagger-in 0.42s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+.amber-stagger-3 {
+  animation: amber-stagger-in 0.46s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+}
+
+.amber-stagger-4 {
+  animation: amber-stagger-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.28s both;
+}
+
 .venex-reduce-motion *,
 .venex-reduce-motion *::before,
 .venex-reduce-motion *::after {

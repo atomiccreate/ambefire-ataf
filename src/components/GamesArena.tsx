@@ -16,9 +16,9 @@ import { getLanguageOption, getTranslations } from '../i18n';
 import { MascotAvatar, VenexThunderboltLogo } from './Branding';
 import { ChessPieceKey, ChessPieceSvg } from './ChessPieces';
 import { BattleshipGame } from './BattleshipGame';
-import { CheckersGame, ReversiGame } from './CheckersReversiGames';
+import { CheckersGame } from './CheckersReversiGames';
 import { UnoGame } from './UnoGame';
-import { MancalaGame } from './MancalaGame';
+import { BlackjackGame } from './BlackjackGame';
 import { Card21Game } from './Card21Game';
 
 interface GamesArenaProps {
@@ -28,6 +28,7 @@ interface GamesArenaProps {
   childControls: FamilyMember | null;
   recentMatches: GameMatch[];
   defaultSoundOn?: boolean;
+  initialGame?: GameType;
   onRecordMatch: (match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>) => Promise<void>;
   onLogActivityMinutes: (mins: number) => void;
 }
@@ -369,13 +370,19 @@ export function GamesArena({
   childControls,
   recentMatches,
   defaultSoundOn = true,
+  initialGame,
   onRecordMatch,
   onLogActivityMinutes,
 }: GamesArenaProps) {
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
   const gt = t.games;
-  const [gameType, setGameType] = useState<GameType>('chess');
+  const [gameType, setGameType] = useState<GameType>(initialGame || 'blackjack');
+  useEffect(() => {
+    if (initialGame) {
+      setGameType(initialGame);
+    }
+  }, [initialGame]);
   const [level, setLevel] = useState<GameLevel>('medium');
   const lvlLabel = gt.levels[level];
   const [soundOn, setSoundOn] = useState<boolean>(defaultSoundOn);
@@ -861,7 +868,7 @@ export function GamesArena({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2">
             {(
-              ['uno', 'mancala', 'duel21', 'battleship', 'chess', 'checkers', 'reversi', 'connect4', 'tictactoe'] as GameType[]
+              ['blackjack', 'uno', 'duel21', 'battleship', 'chess', 'checkers', 'connect4', 'tictactoe'] as GameType[]
             ).map((gid) => (
               <button
                 key={gid}
@@ -951,8 +958,8 @@ export function GamesArena({
               onThinkingChange={setExtThinking}
               onMatchStatusChange={setExtStatus}
             />
-          ) : gameType === 'reversi' ? (
-            <ReversiGame
+          ) : gameType === 'blackjack' ? (
+            <BlackjackGame
               theme={theme}
               level={level}
               language={language}
@@ -965,18 +972,6 @@ export function GamesArena({
             />
           ) : gameType === 'uno' ? (
             <UnoGame
-              theme={theme}
-              level={level}
-              language={language}
-              onPlayTone={handlePlayTone}
-              onMatchEnd={handleExtMatchEnd}
-              onStatusUpdate={handleStatusUpdate}
-              onBanterEvent={handleExtBanter}
-              onThinkingChange={setExtThinking}
-              onMatchStatusChange={setExtStatus}
-            />
-          ) : gameType === 'mancala' ? (
-            <MancalaGame
               theme={theme}
               level={level}
               language={language}
