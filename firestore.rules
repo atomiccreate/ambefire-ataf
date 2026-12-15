@@ -22,7 +22,13 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'atomicdev2103@gmail.com';
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'atomicdev2103@gmail.com',
+          'darsh.jhun@gmail.com',
+          'ayaansh.atomic810@gmail.com'
+        ];
     }
 
     function isValidId(id) {
@@ -435,6 +441,91 @@ service cloud.firestore {
           'status', 'adminNote', 'reviewedBy', 'updatedAt'
         ]);
       allow delete: if isVerified() && isValidId(reportId) && isAdmin();
+    }
+
+    // --- Admin Team Real-Time Chat (Strict 3-Admin Access Only) ---
+    match /adminChat/{messageId} {
+      function isValidAdminChatMessage(data, mid) {
+        return data.keys().hasAll(['id', 'senderUid', 'senderEmail', 'senderName', 'tag', 'text', 'createdAt'])
+          && data.keys().hasOnly(['id', 'senderUid', 'senderEmail', 'senderName', 'tag', 'text', 'createdAt'])
+          && isValidId(data.id) && data.id == mid
+          && isValidId(data.senderUid) && data.senderUid == request.auth.uid
+          && data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 160
+          && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+          && data.tag in ['chat', 'alert', 'action']
+          && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+          && data.createdAt is timestamp;
+      }
+
+      allow get: if isAdmin() && isValidId(messageId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(messageId)
+        && isValidAdminChatMessage(request.resource.data, messageId)
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // --- Admin-Controlled User Suspensions ---
+    match /suspendedUsers/{targetKey} {
+      function isValidSuspendedUser(data, tkey) {
+        return data.keys().hasAll(['userKey', 'displayName', 'reason', 'status', 'updatedByEmail', 'updatedAt'])
+          && data.keys().hasOnly(['userKey', 'displayName', 'reason', 'status', 'updatedByEmail', 'updatedAt'])
+          && isValidId(data.userKey) && data.userKey == tkey
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+          && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
+          && data.status in ['suspended', 'active']
+          && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(targetKey)
+        && (isAdmin() || targetKey == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(targetKey)
+        && isValidSuspendedUser(request.resource.data, targetKey)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(targetKey)
+        && isValidSuspendedUser(request.resource.data, targetKey)
+        && request.resource.data.userKey == resource.data.userKey
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(targetKey);
+    }
+
+    // --- Live Public Games Arena Leaderboard (PII-free) ---
+    match /leaderboard/{userId} {
+      function isValidLeaderboardEntry(data, uid) {
+        return data.keys().hasAll([
+            'userId', 'displayName', 'points', 'wins', 'losses', 'draws',
+            'played', 'currentStreak', 'bestStreak', 'favoriteGame', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'userId', 'displayName', 'points', 'wins', 'losses', 'draws',
+            'played', 'currentStreak', 'bestStreak', 'favoriteGame', 'updatedAt'
+          ])
+          && isValidId(data.userId) && data.userId == uid && data.userId == request.auth.uid
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+          && data.points is int && data.points >= 0 && data.points <= 10000000
+          && data.wins is int && data.wins >= 0 && data.wins <= 1000000
+          && data.losses is int && data.losses >= 0 && data.losses <= 1000000
+          && data.draws is int && data.draws >= 0 && data.draws <= 1000000
+          && data.played is int && data.played >= 0 && data.played <= 2000000
+          && data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 100000
+          && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
+          && data.favoriteGame in ['blackjack', 'tictactoe', 'chess', 'connect4', 'battleship', 'checkers', 'uno', 'duel21']
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.played >= 0;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(request.resource.data, userId)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
   }
 }

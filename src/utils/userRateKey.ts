@@ -1,6 +1,16 @@
 const CLIENT_RATE_KEY_STORAGE = 'amberfire_ai_user_key_v1';
 
+let activeAiRateUid: string | null = null;
+
+export function setActiveAiRateUid(uid: string | null) {
+  activeAiRateUid = uid && uid.trim() && uid !== 'guest' ? uid.trim().slice(0, 64) : null;
+}
+
 export function getAiClientUserKey(explicitKey?: string): string {
+  if (activeAiRateUid) {
+    return `uid:${activeAiRateUid}`;
+  }
+
   if (explicitKey && explicitKey.trim() && explicitKey !== 'guest') {
     return `uid:${explicitKey.trim().slice(0, 64)}`;
   }

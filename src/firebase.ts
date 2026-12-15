@@ -34,6 +34,8 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   AccountMode,
+  AdminChatMessage,
+  AdminChatTag,
   AtafActionRecord,
   AtomicPsdReport,
   AtomicPsdSeverity,
@@ -46,7 +48,10 @@ import {
   FamilyGroup,
   FamilyMember,
   GameMatch,
+  GameType,
+  LeaderboardEntry,
   SavedRoast,
+  SuspendedUserRecord,
   UserProfile,
 } from './types';
 
@@ -817,12 +822,29 @@ export async function saveAppActionToFirestore(uid: string, action: AtafActionRe
 
 // --- Atomic PSD Safety & Security Reports ---
 
-export const ATOMIC_PSD_ADMIN_EMAIL = 'atomicdev2103@gmail.com';
+export const ATOMIC_PSD_ADMIN_EMAILS = [
+  'atomicdev2103@gmail.com',
+  'darsh.jhun@gmail.com',
+  'ayaansh.atomic810@gmail.com',
+] as const;
+
+export const ATOMIC_PSD_ADMIN_EMAIL = ATOMIC_PSD_ADMIN_EMAILS[0];
 
 export function isAtomicPsdAdmin(user: User | null): boolean {
+  const email = user?.email?.trim().toLowerCase() || '';
   return Boolean(
-    user?.emailVerified && user.email?.trim().toLowerCase() === ATOMIC_PSD_ADMIN_EMAIL
+    user?.emailVerified &&
+      (ATOMIC_PSD_ADMIN_EMAILS as readonly string[]).includes(email)
   );
+}
+
+export async function getFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return null;
+  }
 }
 
 export async function createAtomicPsdReport(
@@ -967,6 +989,319 @@ export async function reviewAtomicPsdReportAdmin(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeSecurityReportsAdmin(
+  onChange: (reports: AtomicPsdReport[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const path = 'securityReports';
+  const q = query(collection(db, path), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapSecurityReportDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onChange(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+// --- Admin Team Real-Time Chat ---
+
+export function subscribeAdminChat(
+  onChange: (messages: AdminChatMessage[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const path = 'adminChat';
+  const q = query(collection(db, path), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const createdAt = data.createdAt as { toMillis?: () => number } | undefined;
+          return {
+            id: (typeof data.id === 'string' && data.id) || d.id,
+            senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+            senderEmail: typeof data.senderEmail === 'string' ? data.senderEmail : '',
+            senderName: typeof data.senderName === 'string' ? data.senderName : 'Admin',
+            tag: (data.tag as AdminChatTag) || 'chat',
+            text: typeof data.text === 'string' ? data.text : '',
+            createdAtMs: createdAt?.toMillis?.() ?? Date.now(),
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id));
+      onChange(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function sendAdminChatMessage(
+  text: string,
+  tag: AdminChatTag = 'chat',
+  senderName?: string
+): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser) || !auth.currentUser) {
+    throw new Error('Verified admin account required for Admin Chat.');
+  }
+  const cleanText = text.trim().slice(0, 2000);
+  if (!cleanText) return;
+  const id = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `adminChat/${id}`;
+  try {
+    await setDoc(doc(db, 'adminChat', id), {
+      id,
+      senderUid: auth.currentUser.uid,
+      senderEmail: (auth.currentUser.email || '').slice(0, 160),
+      senderName: (
+        senderName ||
+        auth.currentUser.displayName ||
+        auth.currentUser.email?.split('@')[0] ||
+        'Admin'
+      )
+        .trim()
+        .slice(0, 80),
+      tag,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAdminChatMessage(messageId: string): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    throw new Error('Verified admin account required.');
+  }
+  const safeId = sanitizeId(messageId);
+  const path = `adminChat/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'adminChat', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Admin-Controlled User Suspensions ---
+
+export function subscribeMySuspension(
+  uid: string,
+  onChange: (record: SuspendedUserRecord | null) => void
+): () => void {
+  if (!uid || !auth.currentUser) {
+    onChange(null);
+    return () => {};
+  }
+  const safeUid = sanitizeId(uid);
+  return onSnapshot(
+    doc(db, 'suspendedUsers', safeUid),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(null);
+        return;
+      }
+      const data = snap.data() as Record<string, unknown>;
+      if (data.status !== 'suspended') {
+        onChange(null);
+        return;
+      }
+      const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+      onChange({
+        userKey: (typeof data.userKey === 'string' && data.userKey) || safeUid,
+        displayName: typeof data.displayName === 'string' ? data.displayName : safeUid,
+        reason: typeof data.reason === 'string' ? data.reason : 'Suspended by Amberfire Admin.',
+        status: 'suspended',
+        updatedByEmail: typeof data.updatedByEmail === 'string' ? data.updatedByEmail : '',
+        updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+      });
+    },
+    () => {
+      onChange(null);
+    }
+  );
+}
+
+export function subscribeSuspendedUsersAdmin(
+  onChange: (records: SuspendedUserRecord[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const path = 'suspendedUsers';
+  const q = query(collection(db, path), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SuspendedUserRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+          const status: 'suspended' | 'active' = data.status === 'active' ? 'active' : 'suspended';
+          return {
+            userKey: (typeof data.userKey === 'string' && data.userKey) || d.id,
+            displayName: typeof data.displayName === 'string' ? data.displayName : d.id,
+            reason: typeof data.reason === 'string' ? data.reason : '',
+            status,
+            updatedByEmail: typeof data.updatedByEmail === 'string' ? data.updatedByEmail : '',
+            updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onChange(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function setUserShutdownAdmin(input: {
+  userKey: string;
+  displayName?: string;
+  reason: string;
+  status: 'suspended' | 'active';
+}): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser) || !auth.currentUser) {
+    throw new Error('Verified admin account required.');
+  }
+  const safeKey = sanitizeId(input.userKey);
+  const path = `suspendedUsers/${safeKey}`;
+  try {
+    await setDoc(doc(db, 'suspendedUsers', safeKey), {
+      userKey: safeKey,
+      displayName: (input.displayName || safeKey).trim().slice(0, 80) || safeKey,
+      reason: (input.reason || 'Action by Amberfire Admin').trim().slice(0, 300),
+      status: input.status,
+      updatedByEmail: (auth.currentUser.email || ATOMIC_PSD_ADMIN_EMAIL).slice(0, 160),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Live Public Games Arena Leaderboard ---
+
+export function subscribeLeaderboard(
+  onChange: (entries: LeaderboardEntry[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+  const path = 'leaderboard';
+  const q = query(collection(db, path), where('played', '>=', 0), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+          return {
+            userId: (typeof data.userId === 'string' && data.userId) || d.id,
+            displayName: typeof data.displayName === 'string' ? data.displayName : 'Player',
+            points: typeof data.points === 'number' ? data.points : 0,
+            wins: typeof data.wins === 'number' ? data.wins : 0,
+            losses: typeof data.losses === 'number' ? data.losses : 0,
+            draws: typeof data.draws === 'number' ? data.draws : 0,
+            played: typeof data.played === 'number' ? data.played : 0,
+            currentStreak: typeof data.currentStreak === 'number' ? data.currentStreak : 0,
+            bestStreak: typeof data.bestStreak === 'number' ? data.bestStreak : 0,
+            favoriteGame: (data.favoriteGame as GameType) || 'blackjack',
+            updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+          };
+        })
+        .sort((a, b) => b.points - a.points || b.wins - a.wins);
+      onChange(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function upsertLeaderboardMatch(
+  uid: string,
+  displayName: string,
+  match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>
+): Promise<void> {
+  if (!auth.currentUser?.emailVerified || auth.currentUser.uid !== uid) return;
+  const ref = doc(db, 'leaderboard', uid);
+  const path = `leaderboard/${uid}`;
+  const levelPts = match.level === 'hard' ? 45 : match.level === 'medium' ? 30 : 20;
+  const deltaPoints = match.result === 'win' ? levelPts : match.result === 'draw' ? 10 : 3;
+
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      const initialStreak = match.result === 'win' ? 1 : 0;
+      await setDoc(ref, {
+        userId: uid,
+        displayName: (displayName || 'Player').trim().slice(0, 80) || 'Player',
+        points: deltaPoints,
+        wins: match.result === 'win' ? 1 : 0,
+        losses: match.result === 'loss' ? 1 : 0,
+        draws: match.result === 'draw' ? 1 : 0,
+        played: 1,
+        currentStreak: initialStreak,
+        bestStreak: initialStreak,
+        favoriteGame: match.gameType,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    const cur = existing.data() as Partial<LeaderboardEntry>;
+    const nextStreak = match.result === 'win' ? (cur.currentStreak || 0) + 1 : 0;
+    const nextBestStreak = Math.max(cur.bestStreak || 0, nextStreak);
+    const streakBonus = match.result === 'win' && nextStreak >= 3 ? Math.min(25, nextStreak * 3) : 0;
+
+    await updateDoc(ref, {
+      displayName: (displayName || cur.displayName || 'Player').trim().slice(0, 80) || 'Player',
+      points: Math.min(10000000, (cur.points || 0) + deltaPoints + streakBonus),
+      wins: (cur.wins || 0) + (match.result === 'win' ? 1 : 0),
+      losses: (cur.losses || 0) + (match.result === 'loss' ? 1 : 0),
+      draws: (cur.draws || 0) + (match.result === 'draw' ? 1 : 0),
+      played: (cur.played || 0) + 1,
+      currentStreak: nextStreak,
+      bestStreak: nextBestStreak,
+      favoriteGame: match.gameType,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLeaderboardEntryAdmin(userId: string): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    throw new Error('Verified admin account required.');
+  }
+  const safeId = sanitizeId(userId);
+  const path = `leaderboard/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'leaderboard', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

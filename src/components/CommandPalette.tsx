@@ -8,6 +8,7 @@ import {
   Palette,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
   Zap,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   language: AppLanguage;
   mode: AccountMode;
   isSignedIn: boolean;
+  isAdmin?: boolean;
   activeModel: AmberfireModelId;
   thinkMode: ThinkMode;
   onNavigate: (section: AppSection, game?: GameType) => void;
@@ -135,6 +137,7 @@ export function CommandPalette({
   language,
   mode,
   isSignedIn,
+  isAdmin = false,
   activeModel,
   thinkMode,
   onNavigate,
@@ -248,6 +251,16 @@ export function CommandPalette({
       });
     }
 
+    if (isAdmin) {
+      list.push({
+        id: 'nav-admin',
+        category: ct.catNavigate,
+        label: t.nav.admin,
+        keywords: 'admin console atomic psd telemetry shutdown suspend chat leaderboard',
+        run: () => onNavigate('admin'),
+      });
+    }
+
     if (isSignedIn) {
       for (const m of getModelsForMode(mode)) {
         list.push({
@@ -289,7 +302,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [ct, t, mode, isSignedIn, activeModel, thinkMode, onNavigate, onOpenSettings]);
+  }, [ct, t, mode, isSignedIn, isAdmin, activeModel, thinkMode, onNavigate, onOpenSettings]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -391,6 +404,8 @@ export function CommandPalette({
                   ? Gamepad2
                   : item.id === 'nav-themes'
                   ? Palette
+                  : item.id === 'nav-admin'
+                  ? ShieldAlert
                   : item.id === 'open-settings' || item.id.startsWith('mode-')
                   ? Settings
                   : item.id.startsWith('model-')

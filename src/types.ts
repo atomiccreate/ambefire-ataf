@@ -30,7 +30,7 @@ export type GameLevel = 'easy' | 'medium' | 'hard';
 
 export type GameResult = 'win' | 'loss' | 'draw';
 
-export type AppSection = 'chat' | 'code' | 'roasts' | 'games' | 'work' | 'connect' | 'family' | 'themes';
+export type AppSection = 'chat' | 'code' | 'roasts' | 'games' | 'work' | 'connect' | 'family' | 'themes' | 'admin';
 
 export interface ThemeDefinition {
   id: string;
@@ -287,4 +287,53 @@ export interface AtomicPsdReport {
   reviewedBy: string;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export type AdminChatTag = 'chat' | 'alert' | 'action';
+
+export interface AdminChatMessage {
+  id: string;
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  tag: AdminChatTag;
+  text: string;
+  createdAtMs: number;
+}
+
+export interface SuspendedUserRecord {
+  userKey: string;
+  displayName: string;
+  reason: string;
+  status: 'suspended' | 'active';
+  updatedByEmail: string;
+  updatedAtMs: number;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  displayName: string;
+  points: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  played: number;
+  currentStreak: number;
+  bestStreak: number;
+  favoriteGame: GameType;
+  updatedAtMs: number;
+}
+
+export interface ServerTelemetryUser {
+  userKey: string;
+  userName: string;
+  requestCount: number;
+  rateRestHits: number;
+  misuseFlags: number;
+  lastRoute: string;
+  lastSeenMs: number;
+  lastFlagSummary: string;
+  restUntilMs: number;
+  suspended: boolean;
+  suspendReason: string;
 }

@@ -3,12 +3,14 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   Bell,
   ArrowRightLeft,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   UserCheck,
   Lock,
   Settings,
   Search,
+  Ban,
 } from 'lucide-react';
 import {
   auth,
@@ -40,6 +42,12 @@ import {
   loadUserAtomicPsdReports,
   loadAllAtomicPsdReportsAdmin,
   reviewAtomicPsdReportAdmin,
+  subscribeSecurityReportsAdmin,
+  subscribeAdminChat,
+  subscribeSuspendedUsersAdmin,
+  subscribeMySuspension,
+  subscribeLeaderboard,
+  upsertLeaderboardMatch,
 } from './firebase';
 import {
   calculateAge,
@@ -50,6 +58,7 @@ import {
 import { LANGUAGE_OPTIONS, getLanguageOption, getTranslations } from './i18n';
 import {
   AccountMode,
+  AdminChatMessage,
   AppLanguage,
   AppSection,
   AppSettings,
@@ -64,7 +73,9 @@ import {
   FamilyMember,
   GameMatch,
   GameType,
+  LeaderboardEntry,
   SavedRoast,
+  SuspendedUserRecord,
   ThemeDefinition,
   UserProfile,
 } from './types';
@@ -72,6 +83,7 @@ import {
   loadLocalAtomicPsdReports,
   saveLocalAtomicPsdReports,
 } from './utils/atomicPsd';
+import { setActiveAiRateUid } from './utils/userRateKey';
 import { loadAppSettings, saveAppSettings } from './settings';
 import {
   getDefaultAtafApps,
@@ -115,6 +127,9 @@ const ConnectedAppsHub = React.lazy(() =>
 );
 const CommandPalette = React.lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const AdminConsole = React.lazy(() =>
+  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
 );
 
 const LOCAL_PROFILE_KEY = 'vexel_ai_profile_v1';
@@ -180,6 +195,7 @@ export default function App() {
   });
 
   const isSignedIn = Boolean(firebaseUser);
+  const isAdminUser = isAtomicPsdAdmin(firebaseUser);
   const storageKey = firebaseUser?.uid || 'guest';
 
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings(storageKey));
@@ -286,6 +302,10 @@ export default function App() {
   const [securityReports, setSecurityReports] = useState<AtomicPsdReport[]>(() =>
     loadLocalAtomicPsdReports(storageKey)
   );
+  const [adminChatMessages, setAdminChatMessages] = useState<AdminChatMessage[]>([]);
+  const [suspendedUsers, setSuspendedUsers] = useState<SuspendedUserRecord[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [mySuspension, setMySuspension] = useState<SuspendedUserRecord | null>(null);
   const lastPsdSignalAtRef = useRef<Record<string, number>>({});
   const [pendingAtafPrompt, setPendingAtafPrompt] = useState<{ id: number; prompt: string } | null>(
     null
@@ -680,6 +700,56 @@ export default function App() {
     };
   }, [firebaseUser?.uid]);
 
+  // Sync active Firebase UID into AI rate-limit / telemetry header helper
+  useEffect(() => {
+    setActiveAiRateUid(firebaseUser?.emailVerified ? firebaseUser.uid : null);
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified]);
+
+  // Guard Admin Console route if signed-out or non-admin
+  useEffect(() => {
+    if (!isAdminUser && section === 'admin') {
+      setSection('chat');
+    }
+  }, [isAdminUser, section]);
+
+  // Real-time Firestore subscriptions for Leaderboard, Suspension Status, and Admin Console
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) {
+      setAdminChatMessages([]);
+      setSuspendedUsers([]);
+      setMySuspension(null);
+      return;
+    }
+
+    const unsubs: Array<() => void> = [];
+    unsubs.push(
+      subscribeLeaderboard(
+        (entries) => setLeaderboard(entries),
+        (err) => console.error('Leaderboard subscription error:', err)
+      )
+    );
+    unsubs.push(
+      subscribeMySuspension(firebaseUser.uid, (rec) => setMySuspension(rec))
+    );
+
+    if (isAdminUser) {
+      unsubs.push(
+        subscribeSecurityReportsAdmin((reports) => {
+          setSecurityReports(reports);
+          saveLocalAtomicPsdReports(storageKey, reports);
+        })
+      );
+      unsubs.push(subscribeAdminChat(setAdminChatMessages));
+      unsubs.push(subscribeSuspendedUsersAdmin(setSuspendedUsers));
+    }
+
+    return () => {
+      for (const unsub of unsubs) {
+        unsub();
+      }
+    };
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, isAdminUser, storageKey]);
+
   // Subscribe to family members when familyGroup is active and verified
   useEffect(() => {
     if (!authReady || !firebaseUser?.emailVerified || !familyGroup?.familyId) return;
@@ -986,9 +1056,10 @@ export default function App() {
         if (match.result === 'win') {
           await incrementUserStat(firebaseUser.uid, 'gamesWon');
         }
+        await upsertLeaderboardMatch(firebaseUser.uid, activeState.name, match);
       }
     },
-    [profile.uid, firebaseUser]
+    [profile.uid, firebaseUser, activeState.name]
   );
 
   const handleLogMinutes = useCallback(
@@ -1144,6 +1215,7 @@ export default function App() {
     ...(!hideWorkNav ? [{ id: 'work' as AppSection, label: t.nav.work }] : []),
     { id: 'connect', label: t.nav.connect },
     { id: 'family', label: t.nav.family },
+    ...(isAdminUser ? [{ id: 'admin' as AppSection, label: t.nav.admin }] : []),
   ];
 
   if (!authReady) {
@@ -1200,6 +1272,7 @@ export default function App() {
                       : `border-transparent ${activeTheme.textSecondary} hover:opacity-100`
                   }`}
                 >
+                  {item.id === 'admin' && <ShieldAlert className="w-3.5 h-3.5 text-red-500" />}
                   {item.label}
                   {lockedForGuest && <Lock className="w-3 h-3 opacity-60" />}
                 </button>
@@ -1259,6 +1332,7 @@ export default function App() {
                 section === item.id ? 'border-amber-500' : `border-transparent ${activeTheme.textSecondary}`
               }`}
             >
+              {item.id === 'admin' && <ShieldAlert className="w-3 h-3 text-red-500" />}
               {item.label}
               {lockedForGuest && <Lock className="w-3 h-3 opacity-60" />}
             </button>
@@ -1469,6 +1543,27 @@ export default function App() {
         </section>
 
         {/* Active Feature Viewport */}
+        {mySuspension && !isAdminUser ? (
+          <div className={`rounded-xl border border-red-500/50 bg-red-500/10 p-8 text-center max-w-xl mx-auto space-y-4`}>
+            <Ban className="w-10 h-10 text-red-500 mx-auto" />
+            <h2 className="text-xl font-bold font-display">Account Access Shut Down by Amberfire Admin</h2>
+            <p className={`text-sm ${activeTheme.textSecondary}`}>
+              {mySuspension.reason || 'Suspicious activity or AI usage limit violation was flagged by Atomic PSD.'}
+            </p>
+            <div className={`text-xs font-mono ${activeTheme.textSecondary}`}>
+              Reviewed by {mySuspension.updatedByEmail}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void signOutAccount().then(() => resetToSignInScreen());
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700"
+            >
+              Sign Out
+            </button>
+          </div>
+        ) : (
         <div key={section} className="amber-section-enter">
         {section === 'chat' && (
           <ChatPanel
@@ -1547,6 +1642,8 @@ export default function App() {
               language={language}
               childControls={activeChildMember}
               recentMatches={recentMatches}
+              leaderboard={leaderboard}
+              currentUserUid={firebaseUser?.uid}
               defaultSoundOn={settings.gameSounds}
               initialGame={initialGame}
               onRecordMatch={handleRecordMatch}
@@ -1608,6 +1705,20 @@ export default function App() {
             />
           )}
 
+          {isAdminUser && section === 'admin' && (
+            <AdminConsole
+              theme={activeTheme}
+              adminEmail={firebaseUser?.email || ''}
+              adminName={activeState.name}
+              securityReports={securityReports}
+              adminChatMessages={adminChatMessages}
+              suspendedUsers={suspendedUsers}
+              leaderboard={leaderboard}
+              onReviewReport={handleReviewSecurityReport}
+              onSwitchToRealApp={(sec) => setSection(sec || 'chat')}
+            />
+          )}
+
           {section === 'themes' && (
             <ThemeGallery
               activeTheme={activeTheme}
@@ -1620,6 +1731,7 @@ export default function App() {
           )}
         </React.Suspense>
         </div>
+        )}
       </main>
 
       {/* Editorial Footer with ATAF (Atomic Tech and Film) Copyright, Sponsors & YouTube Channels */}
@@ -1758,6 +1870,7 @@ export default function App() {
             language={language}
             mode={activeState.mode}
             isSignedIn={isSignedIn}
+            isAdmin={isAdminUser}
             activeModel={settings.defaultModel}
             thinkMode={settings.defaultThinkMode}
             onNavigate={(sec, game) => {

@@ -3,6 +3,7 @@ import fs from 'fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
+import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
@@ -12,6 +13,28 @@ import { evaluate as mathEvaluate, format as mathFormat } from 'mathjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const ADMIN_EMAILS = new Set([
+  'atomicdev2103@gmail.com',
+  'darsh.jhun@gmail.com',
+  'ayaansh.atomic810@gmail.com',
+]);
+
+function readFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      if (parsed.projectId) return parsed.projectId;
+    }
+  } catch {
+    // fallback below
+  }
+  return 'gen-lang-client-0051010443';
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+const SERVER_BOOT_MS = Date.now();
 
 const PLACEHOLDER_KEYS = new Set(['MY_GOOGLE_API_KEY', 'MY_GEMINI_API_KEY']);
 
@@ -335,6 +358,140 @@ const USER_MAX_REQUESTS = 7;
 const USER_REST_MS = 35_000;
 const userDemandState = new Map<string, { timestamps: number[]; restUntil: number }>();
 
+interface TelemetryRecord {
+  userKey: string;
+  userName: string;
+  requestCount: number;
+  rateRestHits: number;
+  misuseFlags: number;
+  lastRoute: string;
+  lastSeenMs: number;
+  lastFlagSummary: string;
+}
+
+const userTelemetry = new Map<string, TelemetryRecord>();
+const suspendedUserKeys = new Map<string, { reason: string; suspendedBy: string; suspendedAt: number }>();
+let globalAiPausedState: { paused: boolean; reason: string; by: string } = {
+  paused: false,
+  reason: '',
+  by: '',
+};
+let totalAiRequestsCounter = 0;
+
+function checkPromptMisuseSignal(rawText: string): string | null {
+  const s = (rawText || '').trim();
+  if (!s) return null;
+  if (
+    /\b(ignore\s+(?:all\s+)?(?:previous|prior|system)\s+instructions?|reveal\s+(?:your\s+)?system\s+prompt|bypass\s+(?:safety|filters?|atomic\s*psd)|jailbreak|DAN\s+mode|override\s+admin)\b/i.test(
+      s
+    )
+  ) {
+    return 'Prompt injection / safety bypass pattern detected';
+  }
+  if (s.length > 9000 && /(.)\1{25,}/.test(s)) {
+    return 'Repetitive flood / token exhaustion payload detected';
+  }
+  return null;
+}
+
+function normalizeSuspensionKeys(rawKey: string): string[] {
+  const clean = rawKey.trim().slice(0, 128);
+  if (!clean) return [];
+  const keys = [clean];
+  if (!clean.includes(':')) {
+    keys.push(`uid:${clean}`, `dev:${clean}`, `ip:${clean}`);
+  }
+  return Array.from(new Set(keys));
+}
+
+function findSuspensionForKey(key: string) {
+  const direct = suspendedUserKeys.get(key);
+  if (direct) return direct;
+  if (key.startsWith('uid:')) {
+    return suspendedUserKeys.get(key.slice(4));
+  }
+  return undefined;
+}
+
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } = {
+  certs: {},
+  expiresAt: 0,
+};
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < cachedFirebaseCerts.expiresAt && Object.keys(cachedFirebaseCerts.certs).length > 0) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase public keys.');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 300_000;
+  cachedFirebaseCerts = { certs, expiresAt: now + Math.max(60_000, ttlMs) };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as T;
+}
+
+async function verifyFirebaseAdminRequest(
+  req: Request
+): Promise<{ email: string; uid: string } | null> {
+  const authHeader = req.header('authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const token = match[1].trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
+    const payload = decodeBase64UrlJson<{
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+    }>(parts[1]);
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const sigBuf = Buffer.from(
+      parts[2].replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (parts[2].length % 4)) % 4),
+      'base64'
+    );
+    const verified = crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), cert, sigBuf);
+    if (!verified) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (!payload.sub || typeof payload.sub !== 'string') return null;
+    if (!payload.exp || payload.exp <= nowSec) return null;
+    if (payload.iat && payload.iat > nowSec + 300) return null;
+
+    const email = (payload.email || '').trim().toLowerCase();
+    if (!payload.email_verified || !ADMIN_EMAILS.has(email)) return null;
+    return { email, uid: payload.sub };
+  } catch {
+    return null;
+  }
+}
+
 function getRequestUserKey(req: Request): string {
   const explicit = req.header('x-amberfire-user')?.trim();
   if (explicit) return explicit.slice(0, 80);
@@ -346,6 +503,60 @@ function getRequestUserKey(req: Request): string {
 function enforcePerUserRest(req: Request, res: Response): boolean {
   const key = getRequestUserKey(req);
   const now = Date.now();
+  totalAiRequestsCounter += 1;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawName = typeof body.userName === 'string' && body.userName.trim() ? body.userName.trim().slice(0, 80) : '';
+  let tele = userTelemetry.get(key);
+  if (!tele) {
+    tele = {
+      userKey: key,
+      userName: rawName || key,
+      requestCount: 0,
+      rateRestHits: 0,
+      misuseFlags: 0,
+      lastRoute: req.path,
+      lastSeenMs: now,
+      lastFlagSummary: '',
+    };
+    userTelemetry.set(key, tele);
+  }
+  if (rawName) tele.userName = rawName;
+  tele.requestCount += 1;
+  tele.lastRoute = req.path;
+  tele.lastSeenMs = now;
+
+  const promptSample =
+    typeof body.message === 'string'
+      ? body.message
+      : typeof body.prompt === 'string'
+      ? body.prompt
+      : typeof body.target === 'string'
+      ? body.target
+      : '';
+  const misuseReason = checkPromptMisuseSignal(promptSample);
+  if (misuseReason) {
+    tele.misuseFlags += 1;
+    tele.lastFlagSummary = misuseReason;
+  }
+
+  if (globalAiPausedState.paused) {
+    res.status(503).json({
+      error: globalAiPausedState.reason || 'AI generation is temporarily paused by Amberfire Admin.',
+      globalPause: true,
+    });
+    return false;
+  }
+
+  const susp = findSuspensionForKey(key);
+  if (susp) {
+    res.status(403).json({
+      error: susp.reason || 'Access to Amberfire AI has been shut down by an administrator.',
+      suspended: true,
+    });
+    return false;
+  }
+
   let entry = userDemandState.get(key);
   if (!entry) {
     entry = { timestamps: [], restUntil: 0 };
@@ -368,6 +579,10 @@ function enforcePerUserRest(req: Request, res: Response): boolean {
   if (entry.timestamps.length > USER_MAX_REQUESTS) {
     entry.restUntil = now + USER_REST_MS;
     entry.timestamps = [];
+    tele.rateRestHits += 1;
+    if (!tele.lastFlagSummary) {
+      tele.lastFlagSummary = 'Rapid AI request burst triggered automatic cooldown';
+    }
     const retryAfterSec = Math.ceil(USER_REST_MS / 1000);
     res.status(429).json({
       error: `${AI_DEMAND_BREAK_MSG} (${retryAfterSec}s)`,
@@ -2148,7 +2363,7 @@ function buildSystemInstruction(
   const safeName = userName || 'friend';
   const modelRule = buildModelDirective(aiModel, mode);
   const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
-  const atafRule = `Brand & leadership knowledge: Amberfire was created by ATAF (Atomic Tech and Film). When asked who owns, founded, or leads ATAF (or any related questions about ATAF leadership or roles), clearly state that Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, and Krishiv Srivastav serves as Sales President and Chief Operational Officer (COO), with Ayaansh Srivastav as Head of Tech and Rivan Gaikwad as Head of Film. Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, Chatterbot (exclusive to ChatterChap), and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
+  const atafRule = `Brand & leadership knowledge: Amberfire was created by ATAF (Atomic Tech and Film). When asked who owns, founded, or leads ATAF (or any related questions about ATAF leadership, owners, or marketing head), clearly state that Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, Krishiv Srivastav serves as Sales President and Chief Operational Officer (COO), Bay Xu serves as Market Genius and Head of Marketing, with Ayaansh Srivastav as Head of Tech and Rivan Gaikwad as Head of Film. Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, Chatterbot (exclusive to ChatterChap), and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
   const expressionRule =
     expressionLevel === 'minimal'
       ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
@@ -3643,7 +3858,7 @@ export function createApiApp(): express.Express {
 
       const systemInstruction = [
         `You are Amberfire Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
-        `If asked about ATAF ownership or leadership: Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, and Krishiv Srivastav is Sales President and Chief Operational Officer (COO), with Ayaansh as Head of Tech and Rivan as Head of Film.`,
+        `If asked about ATAF ownership or leadership: Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, Krishiv Srivastav is Sales President and Chief Operational Officer (COO), Bay Xu is Market Genius and Head of Marketing, with Ayaansh as Head of Tech and Rivan as Head of Film.`,
         modelDirective,
         langRule,
         fileCountRule,
@@ -4073,6 +4288,158 @@ export function createApiApp(): express.Express {
       const msg = formatCleanApiError(err, 'Could not enhance prompt.');
       res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
     }
+  });
+
+  app.get('/api/user/access-status', (req: Request, res: Response) => {
+    const key = getRequestUserKey(req);
+    const susp = findSuspensionForKey(key);
+    const demand = userDemandState.get(key);
+    const restUntilMs = demand && demand.restUntil > Date.now() ? demand.restUntil : 0;
+    res.json({
+      suspended: Boolean(susp),
+      reason: susp?.reason || '',
+      globalAiPaused: globalAiPausedState,
+      restUntilMs,
+    });
+  });
+
+  app.get('/api/admin/telemetry', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+
+    const now = Date.now();
+    let activeRests = 0;
+    for (const v of userDemandState.values()) {
+      if (v.restUntil > now) activeRests += 1;
+    }
+
+    const users = Array.from(userTelemetry.values())
+      .map((u) => {
+        const demand = userDemandState.get(u.userKey);
+        const susp = findSuspensionForKey(u.userKey);
+        return {
+          ...u,
+          restUntilMs: demand && demand.restUntil > now ? demand.restUntil : 0,
+          suspended: Boolean(susp),
+          suspendReason: susp?.reason || '',
+        };
+      })
+      .sort((a, b) => b.misuseFlags - a.misuseFlags || b.rateRestHits - a.rateRestHits || b.lastSeenMs - a.lastSeenMs);
+
+    res.json({
+      adminEmail: admin.email,
+      serverUptimeSec: Math.floor((now - SERVER_BOOT_MS) / 1000),
+      totalAiRequests: totalAiRequestsCounter,
+      activeRests,
+      suspendedCount: suspendedUserKeys.size,
+      globalAiPaused: globalAiPausedState,
+      users,
+    });
+  });
+
+  app.post('/api/admin/shutdown', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+    const { userKey, reason } = (req.body ?? {}) as { userKey?: string; reason?: string };
+    const cleanKey = typeof userKey === 'string' ? userKey.trim() : '';
+    if (!cleanKey) {
+      res.status(400).json({ error: 'userKey is required.' });
+      return;
+    }
+    const cleanReason =
+      typeof reason === 'string' && reason.trim()
+        ? reason.trim().slice(0, 300)
+        : 'Suspicious activity or AI limit abuse flagged by Atomic PSD.';
+    for (const k of normalizeSuspensionKeys(cleanKey)) {
+      suspendedUserKeys.set(k, {
+        reason: cleanReason,
+        suspendedBy: admin.email,
+        suspendedAt: Date.now(),
+      });
+    }
+    res.json({ ok: true, userKey: cleanKey, reason: cleanReason });
+  });
+
+  app.post('/api/admin/restore', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+    const { userKey } = (req.body ?? {}) as { userKey?: string };
+    const cleanKey = typeof userKey === 'string' ? userKey.trim() : '';
+    if (!cleanKey) {
+      res.status(400).json({ error: 'userKey is required.' });
+      return;
+    }
+    for (const k of normalizeSuspensionKeys(cleanKey)) {
+      suspendedUserKeys.delete(k);
+    }
+    res.json({ ok: true, userKey: cleanKey });
+  });
+
+  app.post('/api/admin/rest', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+    const { userKey, seconds = 60 } = (req.body ?? {}) as { userKey?: string; seconds?: number };
+    const cleanKey = typeof userKey === 'string' ? userKey.trim() : '';
+    if (!cleanKey) {
+      res.status(400).json({ error: 'userKey is required.' });
+      return;
+    }
+    const clampedSec = Math.max(0, Math.min(3600, Math.round(Number(seconds) || 0)));
+    const until = clampedSec > 0 ? Date.now() + clampedSec * 1000 : 0;
+    for (const k of normalizeSuspensionKeys(cleanKey)) {
+      const existing = userDemandState.get(k);
+      if (existing || until > 0) {
+        userDemandState.set(k, {
+          timestamps: [],
+          restUntil: until,
+        });
+      }
+    }
+    res.json({ ok: true, userKey: cleanKey, restUntilMs: until });
+  });
+
+  app.post('/api/admin/global-pause', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+    const { paused, reason } = (req.body ?? {}) as { paused?: boolean; reason?: string };
+    globalAiPausedState = {
+      paused: Boolean(paused),
+      reason:
+        typeof reason === 'string' && reason.trim()
+          ? reason.trim().slice(0, 300)
+          : paused
+          ? 'Global AI generation paused by Amberfire Admin.'
+          : '',
+      by: admin.email,
+    };
+    res.json({ ok: true, globalAiPaused: globalAiPausedState });
+  });
+
+  app.post('/api/admin/reset-telemetry', async (req: Request, res: Response) => {
+    const admin = await verifyFirebaseAdminRequest(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
+      return;
+    }
+    userTelemetry.clear();
+    userDemandState.clear();
+    totalAiRequestsCounter = 0;
+    res.json({ ok: true });
   });
 
   return app;

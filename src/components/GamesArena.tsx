@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Chess, Square } from 'chess.js';
-import { Trophy, RotateCcw, Volume2, VolumeX, ShieldAlert, ArrowUpDown, Flag, Handshake, Clock } from 'lucide-react';
+import { Trophy, RotateCcw, Volume2, VolumeX, ShieldAlert, ArrowUpDown, Flag, Handshake, Clock, Flame, Medal } from 'lucide-react';
 import {
   AccountMode,
   AiMood,
@@ -10,6 +10,7 @@ import {
   GameMatch,
   GameResult,
   GameType,
+  LeaderboardEntry,
   ThemeDefinition,
 } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
@@ -27,6 +28,8 @@ interface GamesArenaProps {
   language: AppLanguage;
   childControls: FamilyMember | null;
   recentMatches: GameMatch[];
+  leaderboard?: LeaderboardEntry[];
+  currentUserUid?: string;
   defaultSoundOn?: boolean;
   initialGame?: GameType;
   onRecordMatch: (match: Omit<GameMatch, 'id' | 'ownerUid' | 'createdAt'>) => Promise<void>;
@@ -369,6 +372,8 @@ export function GamesArena({
   language,
   childControls,
   recentMatches,
+  leaderboard = [],
+  currentUserUid,
   defaultSoundOn = true,
   initialGame,
   onRecordMatch,
@@ -377,12 +382,36 @@ export function GamesArena({
   const langOpt = getLanguageOption(language);
   const t = getTranslations(language);
   const gt = t.games;
+  const [lbSort, setLbSort] = useState<'points' | 'wins' | 'streak'>('points');
   const [gameType, setGameType] = useState<GameType>(initialGame || 'blackjack');
   useEffect(() => {
     if (initialGame) {
       setGameType(initialGame);
     }
   }, [initialGame]);
+
+  const sortedLeaderboard = useMemo(() => {
+    return [...leaderboard]
+      .sort((a, b) => {
+        if (lbSort === 'wins') {
+          if (b.wins !== a.wins) return b.wins - a.wins;
+          return b.points - a.points;
+        }
+        if (lbSort === 'streak') {
+          if (b.currentStreak !== a.currentStreak) return b.currentStreak - a.currentStreak;
+          if (b.bestStreak !== a.bestStreak) return b.bestStreak - a.bestStreak;
+          return b.points - a.points;
+        }
+        if (b.points !== a.points) return b.points - a.points;
+        return b.wins - a.wins;
+      })
+      .slice(0, 20);
+  }, [leaderboard, lbSort]);
+
+  const myRankIndex = useMemo(() => {
+    if (!currentUserUid) return -1;
+    return sortedLeaderboard.findIndex((entry) => entry.userId === currentUserUid);
+  }, [sortedLeaderboard, currentUserUid]);
   const [level, setLevel] = useState<GameLevel>('medium');
   const lvlLabel = gt.levels[level];
   const [soundOn, setSoundOn] = useState<boolean>(defaultSoundOn);
@@ -1545,6 +1574,108 @@ export function GamesArena({
               )}
             </div>
           )}
+
+          <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-3`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold font-display flex items-center gap-1.5">
+                <Medal className="w-4 h-4 text-amber-500" />
+                {gt.leaderboardTitle}
+              </h3>
+              <div className={`flex items-center rounded-lg border ${theme.border} ${theme.bgSubtle} p-0.5 text-[11px]`}>
+                {([
+                  { id: 'points', label: gt.leaderboardSortPoints },
+                  { id: 'wins', label: gt.leaderboardSortWins },
+                  { id: 'streak', label: gt.leaderboardSortStreak },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setLbSort(tab.id)}
+                    className={`px-2 py-1 rounded-md font-semibold transition-colors ${
+                      lbSort === tab.id ? `${theme.accentBg} text-white` : theme.textSecondary
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {myRankIndex >= 0 && (
+              <div className={`px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 flex items-center justify-between text-xs`}>
+                <span className="font-semibold">
+                  {gt.leaderboardCols.rank} #{myRankIndex + 1} · {sortedLeaderboard[myRankIndex].displayName}
+                </span>
+                <span className="font-mono tabular-nums font-bold text-amber-500">
+                  {sortedLeaderboard[myRankIndex].points.toLocaleString()} pts
+                </span>
+              </div>
+            )}
+
+            {sortedLeaderboard.length === 0 ? (
+              <p className={`text-xs ${theme.textSecondary}`}>{gt.leaderboardEmpty}</p>
+            ) : (
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+                <div className={`grid grid-cols-12 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${theme.textSecondary}`}>
+                  <span className="col-span-2">{gt.leaderboardCols.rank}</span>
+                  <span className="col-span-5">{gt.leaderboardCols.player}</span>
+                  <span className="col-span-2 text-right">{gt.leaderboardCols.record}</span>
+                  <span className="col-span-3 text-right">{gt.leaderboardCols.points}</span>
+                </div>
+                {sortedLeaderboard.map((entry, idx) => {
+                  const isMe = Boolean(currentUserUid && entry.userId === currentUserUid);
+                  const winPct = entry.played > 0 ? Math.round((entry.wins / entry.played) * 100) : 0;
+                  const rankTone =
+                    idx === 0
+                      ? 'text-amber-500 font-extrabold'
+                      : idx === 1
+                      ? 'text-slate-400 font-bold'
+                      : idx === 2
+                      ? 'text-orange-500 font-bold'
+                      : `${theme.textSecondary} font-semibold`;
+                  return (
+                    <div
+                      key={entry.userId}
+                      className={`grid grid-cols-12 items-center px-2.5 py-2 rounded-lg border text-xs ${
+                        isMe
+                          ? 'border-amber-500/60 bg-amber-500/10'
+                          : `${theme.border} ${theme.bgSubtle}`
+                      }`}
+                    >
+                      <span className={`col-span-2 font-mono tabular-nums ${rankTone}`}>
+                        #{idx + 1}
+                      </span>
+                      <div className="col-span-5 min-w-0 pr-1">
+                        <div className="font-semibold truncate flex items-center gap-1">
+                          <span className="truncate">{entry.displayName}</span>
+                          {isMe && (
+                            <span className={`text-[10px] font-mono ${theme.accentText} shrink-0`}>
+                              ({gt.leaderboardYou})
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[10px] ${theme.textSecondary} truncate font-mono tabular-nums`}>
+                          {gt.names[entry.favoriteGame] || entry.favoriteGame} · {winPct}%
+                          {entry.currentStreak > 1 ? (
+                            <span className="inline-flex items-center gap-0.5 ml-1 text-amber-500 font-semibold">
+                              <Flame className="w-2.5 h-2.5" />
+                              {entry.currentStreak}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <span className={`col-span-2 text-right font-mono tabular-nums text-[11px] ${theme.textSecondary}`}>
+                        {entry.wins}-{entry.losses}
+                      </span>
+                      <span className="col-span-3 text-right font-mono tabular-nums font-bold">
+                        {entry.points.toLocaleString()}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-3`}>
             <div className="flex items-center justify-between">

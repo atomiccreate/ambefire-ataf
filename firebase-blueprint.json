@@ -681,6 +681,69 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminChatMessage": {
+      "title": "AdminChatMessage",
+      "description": "Private real-time chat message shared strictly among verified Amberfire Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tag": { "type": "string", "enum": ["chat", "alert", "action"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "senderEmail", "senderName", "tag", "text", "createdAt"]
+    },
+    "SuspendedUser": {
+      "title": "SuspendedUser",
+      "description": "Admin-managed user suspension record triggered when Atomic PSD detects misuse.",
+      "type": "object",
+      "properties": {
+        "userKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["suspended", "active"] },
+        "updatedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userKey", "displayName", "reason", "status", "updatedByEmail", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public Games Arena live ranking entry (contains zero email or PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "points": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "losses": { "type": "integer" },
+        "draws": { "type": "integer" },
+        "played": { "type": "integer" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "favoriteGame": {
+          "type": "string",
+          "enum": ["blackjack", "tictactoe", "chess", "connect4", "battleship", "checkers", "uno", "duel21"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "points",
+        "wins",
+        "losses",
+        "draws",
+        "played",
+        "currentStreak",
+        "bestStreak",
+        "favoriteGame",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -723,6 +786,18 @@
     "/securityReports/{reportId}": {
       "schema": { "$ref": "#/entities/SecurityReport" },
       "description": "Atomic PSD safety and security signal reports submitted for admin review."
+    },
+    "/adminChat/{messageId}": {
+      "schema": { "$ref": "#/entities/AdminChatMessage" },
+      "description": "Admin-only private real-time chat messages."
+    },
+    "/suspendedUsers/{targetKey}": {
+      "schema": { "$ref": "#/entities/SuspendedUser" },
+      "description": "Admin-controlled account suspension list."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Live public Games Arena player rankings."
     }
   }
 }

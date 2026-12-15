@@ -130,6 +130,7 @@ export interface UiTranslations {
     connect: string;
     family: string;
     themes: string;
+    admin: string;
     signInAccounts: string;
     switchTo: string;
     age: string;
@@ -607,6 +608,18 @@ export interface UiTranslations {
     noMovesYet: string;
     recentMatches: string;
     noMatchesYet: string;
+    leaderboardTitle: string;
+    leaderboardEmpty: string;
+    leaderboardYou: string;
+    leaderboardSortPoints: string;
+    leaderboardSortWins: string;
+    leaderboardSortStreak: string;
+    leaderboardCols: {
+      rank: string;
+      player: string;
+      record: string;
+      points: string;
+    };
     results: {
       win: string;
       loss: string;
@@ -1027,6 +1040,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     connect: 'ATAF Connect',
     family: 'Family',
     themes: 'Themes',
+    admin: 'Admin',
     signInAccounts: 'Sign In / Accounts',
     switchTo: 'Switch to',
     age: 'Age',
@@ -1682,6 +1696,18 @@ export const EN_TRANSLATIONS: UiTranslations = {
     noMovesYet: 'No moves played yet.',
     recentMatches: 'Recent Matches',
     noMatchesYet: 'Finish a match against Amberfire to record history.',
+    leaderboardTitle: 'Live Leaderboard',
+    leaderboardEmpty: 'No ranked matches recorded yet. Finish a game to claim #1!',
+    leaderboardYou: 'You',
+    leaderboardSortPoints: 'Points',
+    leaderboardSortWins: 'Wins',
+    leaderboardSortStreak: 'Streak',
+    leaderboardCols: {
+      rank: 'Rank',
+      player: 'Player',
+      record: 'W-L',
+      points: 'Pts',
+    },
     results: {
       win: 'win',
       loss: 'loss',

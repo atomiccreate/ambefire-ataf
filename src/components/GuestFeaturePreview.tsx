@@ -89,7 +89,7 @@ export function GuestFeaturePreview({
 
   const t = getTranslations(language);
 
-  const iconMap = {
+  const iconMap: Partial<Record<AppSection, typeof Code2>> = {
     code: Code2,
     roasts: Flame,
     games: Gamepad2,
@@ -98,11 +98,14 @@ export function GuestFeaturePreview({
     connect: Link2,
     chat: Sparkles,
     themes: Sparkles,
+    admin: ShieldCheck,
   };
 
-  const Icon = iconMap[section];
-  const title = t.preview.titles[section];
-  const desc = t.preview.descs[section];
+  const Icon = iconMap[section] ?? Sparkles;
+  const previewTitleMap = t.preview.titles as Partial<Record<AppSection, string>>;
+  const previewDescMap = t.preview.descs as Partial<Record<AppSection, string>>;
+  const title = previewTitleMap[section] ?? t.nav.admin;
+  const desc = previewDescMap[section] ?? t.preview.signInRequired;
 
   return (
     <div className="space-y-5">
