@@ -110,7 +110,9 @@ function resolveApiKey(): string {
       'AI service key is missing. Please add one in Settings > Secrets or server environment variables.'
     );
   }
-  return keys[0];
+  const now = Date.now();
+  const validKey = keys.find((k) => (rejectedKeyCache.get(k.slice(-8)) || 0) <= now);
+  return validKey || keys[0];
 }
 
 function createClientForKey(apiKey: string): GoogleGenAI {
@@ -135,23 +137,37 @@ function getGeminiClient(): GoogleGenAI {
 
 const ttsClientCache = new Map<string, GoogleGenAI>();
 
-function getTtsGeminiClient(): { client: GoogleGenAI; sig: string } {
-  const apiKey = resolveApiKey();
-  const sig = apiKey.slice(-8);
-  let cached = ttsClientCache.get(sig);
-  if (!cached) {
-    cached = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-    ttsClientCache.set(sig, cached);
+function getOrderedTtsClients(): Array<{ client: GoogleGenAI; sig: string }> {
+  const keys = resolveCandidateApiKeys();
+  if (keys.length === 0) {
+    throw new Error(
+      'AI service key is missing. Please add one in Settings > Secrets or server environment variables.'
+    );
   }
-  return { client: cached, sig };
+  const now = Date.now();
+  const ordered = [...keys].sort((a, b) => {
+    const aBad = (rejectedKeyCache.get(a.slice(-8)) || 0) > now ? 1 : 0;
+    const bBad = (rejectedKeyCache.get(b.slice(-8)) || 0) > now ? 1 : 0;
+    return aBad - bBad;
+  });
+
+  return ordered.map((apiKey) => {
+    const sig = apiKey.slice(-8);
+    let cached = ttsClientCache.get(apiKey);
+    if (!cached) {
+      cached = new GoogleGenAI({
+        apiKey,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      ttsClientCache.set(apiKey, cached);
+    }
+    return { client: cached, sig };
+  });
 }
 
 let googleSearchQuotaCache: { keySig: string; blockedUntil: number } = {
@@ -831,9 +847,6 @@ async function generateWithModelFallback(
         if (isQuotaError(err) || isModelUnavailableError(err)) {
           modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
         }
-        if (params.useGoogleSearch && isQuotaError(err)) {
-          throw err;
-        }
         if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
           continue;
         }
@@ -907,9 +920,6 @@ async function generateStreamWithModelFallback(
         }
         if (isQuotaError(err) || isModelUnavailableError(err)) {
           modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
-        }
-        if (params.useGoogleSearch && isQuotaError(err)) {
-          throw err;
         }
         if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
           continue;
@@ -2832,13 +2842,18 @@ export function createApiApp(): express.Express {
     res.write = ((chunk: unknown, encodingOrCb?: unknown, cb?: unknown) => {
       const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : undefined;
       resBytes += countChunkBytes(chunk, enc);
-      return origWrite(chunk, encodingOrCb, cb);
+      if (cb !== undefined) return origWrite(chunk, encodingOrCb, cb);
+      if (encodingOrCb !== undefined) return origWrite(chunk, encodingOrCb);
+      return origWrite(chunk);
     }) as Response['write'];
 
     res.end = ((chunk?: unknown, encodingOrCb?: unknown, cb?: unknown) => {
       const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : undefined;
       resBytes += countChunkBytes(chunk, enc);
-      return origEnd(chunk, encodingOrCb, cb);
+      if (cb !== undefined) return origEnd(chunk, encodingOrCb, cb);
+      if (encodingOrCb !== undefined) return origEnd(chunk, encodingOrCb);
+      if (chunk !== undefined) return origEnd(chunk);
+      return origEnd();
     }) as Response['end'];
 
     totalWebRequestsCounter += 1;
@@ -4574,74 +4589,95 @@ export function createApiApp(): express.Express {
         typeof locale === 'string' && locale.trim() ? locale.trim() : 'en-US';
       const speechLocale = rawLocale === 'la' ? 'en-US' : rawLocale;
 
-      const { client: ttsAi } = getTtsGeminiClient();
+      const ttsClients = getOrderedTtsClients();
       let base64Audio: string | undefined;
+      let lastTtsErr: unknown;
 
-      for (const ttsModel of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const) {
-        try {
-          const interaction = await ttsAi.interactions.create({
-            model: ttsModel,
-            input: [
-              {
-                type: 'text',
-                text: spokenText,
-                annotations: [
+      for (const { client: ttsAi, sig } of ttsClients) {
+        let hitAuthErr = false;
+        for (const ttsModel of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const) {
+          try {
+            const interaction = await ttsAi.interactions.create({
+              model: ttsModel,
+              input: [
+                {
+                  type: 'text',
+                  text: spokenText,
+                  annotations: [
+                    {
+                      type: 'speech_metadata',
+                      style,
+                    },
+                  ],
+                },
+              ],
+              response_format: { type: 'audio' },
+              generation_config: {
+                speech_config: [
                   {
-                    type: 'speech_metadata',
-                    style,
+                    language: speechLocale,
+                    voice: voiceProfile.geminiVoice,
                   },
                 ],
               },
-            ],
-            response_format: { type: 'audio' },
-            generation_config: {
-              speech_config: [
-                {
-                  language: speechLocale,
-                  voice: voiceProfile.geminiVoice,
-                },
-              ],
-            },
-            store: false,
-          } as never);
-          const candidateData = (interaction as unknown as { output_audio?: { data?: string } })
-            ?.output_audio?.data;
-          if (typeof candidateData === 'string' && candidateData) {
-            base64Audio = candidateData;
-            break;
+              store: false,
+            } as never);
+            const candidateData = (interaction as unknown as { output_audio?: { data?: string } })
+              ?.output_audio?.data;
+            if (typeof candidateData === 'string' && candidateData) {
+              base64Audio = candidateData;
+              break;
+            }
+          } catch (err) {
+            lastTtsErr = err;
+            if (isAuthKeyError(err)) {
+              rejectedKeyCache.set(sig, Date.now() + 5 * 60 * 1000);
+              hitAuthErr = true;
+              break;
+            }
           }
-        } catch {
-          // Try next TTS tier
+        }
+        if (base64Audio) break;
+        if (hitAuthErr) continue;
+
+        try {
+          const response = await ttsAi.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: spokenText,
+                    speechMetadata: { style },
+                  } as never,
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: voiceProfile.geminiVoice },
+                },
+              },
+            } as never,
+          });
+          base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) break;
+        } catch (err) {
+          lastTtsErr = err;
+          if (isAuthKeyError(err)) {
+            rejectedKeyCache.set(sig, Date.now() + 5 * 60 * 1000);
+            continue;
+          }
         }
       }
 
       if (!base64Audio) {
-        const response = await ttsAi.models.generateContent({
-          model: 'gemini-3.8-flash-lite-tts',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: spokenText,
-                  speechMetadata: { style },
-                } as never,
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: voiceProfile.geminiVoice },
-              },
-            },
-          } as never,
-        });
-        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      }
-
-      if (!base64Audio) {
+        if (lastTtsErr) {
+          throw lastTtsErr;
+        }
         res.status(502).json({ error: 'Speech engine returned empty audio.' });
         return;
       }
@@ -4673,7 +4709,8 @@ export function createApiApp(): express.Express {
       const safeLang =
         typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : '';
 
-      const ai = getGeminiClient();
+      const apiKey = resolveApiKey();
+      const clients = getOrderedCandidateClients(getGeminiClient(), apiKey.slice(-8));
       const contents = {
         parts: [
           {
@@ -4689,20 +4726,28 @@ export function createApiApp(): express.Express {
       } as never;
 
       let response;
-      try {
-        response = await ai.models.generateContent({
-          model: 'gemini-3.5-transcribe',
-          contents,
-        });
-      } catch (primaryErr) {
-        if (isQuotaError(primaryErr) || isTransientError(primaryErr) || isModelUnavailableError(primaryErr)) {
-          response = await ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents,
-          });
-        } else {
-          throw primaryErr;
+      let lastErr: unknown;
+      for (const { client, sig } of clients) {
+        for (const model of ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const) {
+          try {
+            response = await client.models.generateContent({ model, contents });
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (isAuthKeyError(err)) {
+              rejectedKeyCache.set(sig, Date.now() + 5 * 60 * 1000);
+              break;
+            }
+            if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
+              continue;
+            }
+            throw err;
+          }
         }
+        if (response) break;
+      }
+      if (!response) {
+        throw lastErr || new Error('Audio transcription failed.');
       }
 
       const transcript = response.text?.trim() || '';

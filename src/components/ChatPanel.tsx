@@ -754,45 +754,47 @@ export function ChatPanel({
     let currentMood: AiMood = 'neutral';
     let responseModelId: AmberfireModelId = effectiveModel;
 
+    const requestPayload = {
+      message: trimmed,
+      history: historySnapshot.map((m) => ({ role: m.role, text: m.text })),
+      mode,
+      aiModel: effectiveModel,
+      personaName: theme.name,
+      userName,
+      ageGroup,
+      language: langOpt.aiLanguageName,
+      webSearch: webSearchEnabled,
+      thinkMode: effectiveThink,
+      focus: effectiveFocus,
+      behavior,
+      expressionLevel: settings.expressionLevel,
+      memories,
+      attachment: attachedSnapshot ?? undefined,
+      imageAttachment: imageSnapshot
+        ? { mimeType: imageSnapshot.mimeType, data: imageSnapshot.data }
+        : undefined,
+      atafApps: isSignedIn
+        ? atafApps.map((a) => ({
+            id: a.id,
+            name: a.name,
+            url: a.url,
+            category: a.category,
+            description: a.description,
+            userHandle: a.userHandle,
+            contacts: a.contacts,
+            statsText: a.statsText,
+            bridgeUrl: a.bridgeUrl,
+            connected: a.connected,
+          }))
+        : [],
+    };
+
     try {
-      const res = await fetch('/api/ai/chat/stream', {
+      let res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
         headers: getAiUserHeaders(storageKey),
         signal: controller.signal,
-        body: JSON.stringify({
-          message: trimmed,
-          history: historySnapshot.map((m) => ({ role: m.role, text: m.text })),
-          mode,
-          aiModel: effectiveModel,
-          personaName: theme.name,
-          userName,
-          ageGroup,
-          language: langOpt.aiLanguageName,
-          webSearch: webSearchEnabled,
-          thinkMode: effectiveThink,
-          focus: effectiveFocus,
-          behavior,
-          expressionLevel: settings.expressionLevel,
-          memories,
-          attachment: attachedSnapshot ?? undefined,
-          imageAttachment: imageSnapshot
-            ? { mimeType: imageSnapshot.mimeType, data: imageSnapshot.data }
-            : undefined,
-          atafApps: isSignedIn
-            ? atafApps.map((a) => ({
-                id: a.id,
-                name: a.name,
-                url: a.url,
-                category: a.category,
-                description: a.description,
-                userHandle: a.userHandle,
-                contacts: a.contacts,
-                statsText: a.statsText,
-                bridgeUrl: a.bridgeUrl,
-                connected: a.connected,
-              }))
-            : [],
-        }),
+        body: JSON.stringify(requestPayload),
       });
 
       const usedHeader = res.headers.get('x-amberfire-guest-used');
@@ -811,6 +813,8 @@ export function ChatPanel({
           aiRest?: boolean;
           guestLimitReached?: boolean;
           guestQuota?: { used: number; day: string };
+          suspended?: boolean;
+          globalPause?: boolean;
         };
         if (errData.guestLimitReached) {
           const syncedUsed = errData.guestQuota?.used ?? GUEST_DAILY_LIMIT;
@@ -826,10 +830,33 @@ export function ChatPanel({
             errData.error || t.chat.aiBreakBanner(Math.max(10, Number(errData.retryAfterSec) || 30))
           );
         }
-        throw new Error(errData.error || 'Amberfire request failed.');
+        if (res.status === 403 || errData.suspended || errData.globalPause) {
+          throw new Error(errData.error || 'Amberfire request failed.');
+        }
+
+        // Transient proxy/stream failure before streaming started: retry once via non-streaming /api/ai/chat
+        const fallbackRes = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: getAiUserHeaders(storageKey),
+          signal: controller.signal,
+          body: JSON.stringify(requestPayload),
+        });
+        if (!fallbackRes.ok) {
+          const fbErr = (await fallbackRes.json().catch(() => ({}))) as {
+            error?: string;
+            retryAfterSec?: number;
+            aiRest?: boolean;
+          };
+          if (fallbackRes.status === 429 || fbErr.aiRest) {
+            setAiRestSecs(Math.max(10, Number(fbErr.retryAfterSec) || 30));
+          }
+          throw new Error(fbErr.error || errData.error || 'Amberfire request failed.');
+        }
+        res = fallbackRes;
       }
 
-      const reader = res.body?.getReader();
+      const isSseResponse = (res.headers.get('content-type') || '').includes('text/event-stream');
+      const reader = isSseResponse ? res.body?.getReader() : undefined;
       if (!reader) {
         const fallback = await res.json();
         const fbMood: AiMood = fallback.mood || 'neutral';
@@ -925,7 +952,7 @@ export function ChatPanel({
               if (!line.startsWith('data: ')) continue;
               const jsonStr = line.slice(6).trim();
               if (!jsonStr) continue;
-              const payload = JSON.parse(jsonStr) as {
+              let payload: {
                 chunk?: string;
                 thought?: string;
                 status?: string;
@@ -940,7 +967,13 @@ export function ChatPanel({
                 error?: string;
                 retryAfterSec?: number;
                 aiRest?: boolean;
-              };
+              } | null = null;
+              try {
+                payload = JSON.parse(jsonStr);
+              } catch {
+                continue;
+              }
+              if (!payload) continue;
 
               if (payload.error) {
                 if (payload.aiRest || payload.retryAfterSec) {
@@ -1018,7 +1051,38 @@ export function ChatPanel({
           syncBubble();
         }
 
-        if (hasCreatedBubble && finalAiMsg) {
+        if (!hasCreatedBubble || !finalAiMsg) {
+          const fallbackRes = await fetch('/api/ai/chat', {
+            method: 'POST',
+            headers: getAiUserHeaders(storageKey),
+            signal: controller.signal,
+            body: JSON.stringify(requestPayload),
+          });
+          if (!fallbackRes.ok) {
+            const fbErr = (await fallbackRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(fbErr.error || 'Amberfire request failed.');
+          }
+          const fallback = await fallbackRes.json();
+          const fbMood: AiMood = fallback.mood || 'neutral';
+          const fbActions: AtafActionRecord[] = Array.isArray(fallback.atafActions)
+            ? fallback.atafActions
+            : [];
+          const aiMsg: ChatMessage = {
+            id: aiMsgId,
+            role: 'model',
+            text: fallback.reply,
+            timestamp: bubbleTimestamp,
+            modelId: (fallback.model as AmberfireModelId | undefined) || effectiveModel,
+            sources: Array.isArray(fallback.sources) ? fallback.sources : finalSources,
+            ...(fbActions.length > 0 ? { atafActions: fbActions } : {}),
+            ...(fbMood !== 'neutral' ? { mood: fbMood } : {}),
+          };
+          finalAiMsg = aiMsg;
+          const completed = [...historySnapshot, userMsg, aiMsg];
+          setMessages(completed);
+          persistSessionUpdate(targetChatId, completed, userMsg.text);
+          onLogActivityMinutes(1);
+        } else if (hasCreatedBubble && finalAiMsg) {
           if (finalAtafActions.length > 0) {
             onRecordAtafActions(finalAtafActions);
           }
