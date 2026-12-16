@@ -133,28 +133,45 @@ export function VenexThunderboltLogo({
         className={className}
         aria-label="Amberfire Logo"
       >
-        <rect width="48" height="48" rx="12" fill="#140908" />
-        <rect x="1.5" y="1.5" width="45" height="45" rx="10.5" stroke="#6B1D1A" strokeWidth="1.5" />
-        <circle cx="24" cy="24" r="15" fill="#EF4444" fillOpacity="0.18" />
-        {/* Primary red lightning bolt */}
+        <defs>
+          <radialGradient id="afLogoEmberBg" cx="50%" cy="38%" r="65%">
+            <stop offset="0%" stopColor="#3B1508" />
+            <stop offset="55%" stopColor="#1B0A05" />
+            <stop offset="100%" stopColor="#0C0503" />
+          </radialGradient>
+          <radialGradient id="afLogoHalo" cx="50%" cy="48%" r="50%">
+            <stop offset="0%" stopColor="#F97316" stopOpacity="0.46" />
+            <stop offset="60%" stopColor="#DC2626" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#DC2626" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id="afLogoBolt" x1="18" y1="6" x2="32" y2="42" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE047" />
+            <stop offset="45%" stopColor="#F97316" />
+            <stop offset="100%" stopColor="#DC2626" />
+          </linearGradient>
+        </defs>
+        <rect width="48" height="48" rx="12" fill="url(#afLogoEmberBg)" />
+        <rect x="1.5" y="1.5" width="45" height="45" rx="10.5" stroke="#9A3412" strokeWidth="1.5" />
+        <circle cx="24" cy="24" r="18" fill="url(#afLogoHalo)" />
+        {/* Blazing outer fire lightning silhouette */}
         <path
           d="M27.8 6 L13.2 25.8 H23.2 L19.5 42 L35.2 21.4 H24.8 Z"
-          fill="#EF4444"
-          stroke="#991B1B"
-          strokeWidth="1.2"
+          fill="url(#afLogoBolt)"
+          stroke="#7C2D12"
+          strokeWidth="1.1"
           strokeLinejoin="round"
         />
-        {/* Electric crimson inner glow */}
+        {/* Molten amber inner flame */}
         <path
           d="M26.1 10.8 L16.8 24 H24 L21.4 35.6 L31.5 22.8 H23.6 Z"
-          fill="#F87171"
-          fillOpacity="0.7"
+          fill="#FDBA74"
+          fillOpacity="0.72"
         />
-        {/* Hot scarlet-white lightning core */}
+        {/* White-gold incandescent core */}
         <path
           d="M25.2 13.8 L19.5 22.6 H24.2 L22.4 30.4 L28.4 23.1 H23.4 Z"
-          fill="#FEE2E2"
-          fillOpacity="0.85"
+          fill="#FEF9C3"
+          fillOpacity="0.92"
         />
       </svg>
       {mood !== 'neutral' && (
@@ -181,6 +198,17 @@ export function AtafBrandMark({ size = 'sm' }: { size?: 'sm' | 'md' }) {
       <span className="text-[#EF4444]">A</span>
       <span className="text-[#3B82F6]">F</span>
     </span>
+  );
+}
+
+export function AtafChannelLogo({ className = 'w-6 h-6' }: { className?: string }) {
+  return (
+    <img
+      src="/acaf-atomic-favicon.jpg"
+      alt="ATAF @ACAFAtomic1 YouTube channel logo"
+      referrerPolicy="no-referrer"
+      className={`${className} rounded-md object-cover border border-black/15 dark:border-white/15 shrink-0`}
+    />
   );
 }
 
@@ -325,14 +353,91 @@ export function MascotAvatar({
     );
   }
 
+  // Signature fire-lit crests for the 4 core ATAF themes
+  const fireConfig: Record<
+    'obsidian' | 'crimson' | 'cobalt' | 'executive',
+    { bg: string; glow: string; outerFlame: string; midFlame: string; coreFlame: string; rim: string }
+  > = {
+    obsidian: {
+      bg: '#160B06',
+      glow: '#F97316',
+      outerFlame: '#EA580C',
+      midFlame: '#F59E0B',
+      coreFlame: '#FEF3C7',
+      rim: 'rgba(249,115,22,0.45)',
+    },
+    crimson: {
+      bg: '#1A0A0B',
+      glow: '#EF4444',
+      outerFlame: '#DC2626',
+      midFlame: '#FB7185',
+      coreFlame: '#FFE4E6',
+      rim: 'rgba(239,68,68,0.48)',
+    },
+    cobalt: {
+      bg: '#3B220B',
+      glow: '#FBBF24',
+      outerFlame: '#D97706',
+      midFlame: '#FBBF24',
+      coreFlame: '#FFFBEB',
+      rim: 'rgba(245,158,11,0.45)',
+    },
+    executive: {
+      bg: '#2A1810',
+      glow: '#EA580C',
+      outerFlame: '#C2410C',
+      midFlame: '#F97316',
+      coreFlame: '#FFEDD5',
+      rim: 'rgba(234,88,12,0.4)',
+    },
+  };
+
+  const crestKey =
+    theme.svgKind === 'crimson' || theme.svgKind === 'cobalt' || theme.svgKind === 'executive'
+      ? theme.svgKind
+      : 'obsidian';
+  const crest = fireConfig[crestKey];
+
   return (
     <div
-      className={`relative ${sizeClass} rounded-xl overflow-hidden shrink-0 flex items-center justify-center border border-white/10 ${animClass}`}
+      className={`relative ${sizeClass} rounded-xl overflow-hidden shrink-0 flex items-center justify-center ${animClass}`}
       style={{
-        background: `linear-gradient(135deg, ${theme.swatchPrimary}, ${theme.swatchSecondary})`,
+        backgroundColor: crest.bg,
+        border: `1px solid ${crest.rim}`,
+        boxShadow: `0 0 18px -6px ${crest.glow}`,
       }}
     >
-      <VenexThunderboltLogo className="w-3/4 h-3/4" mood={mood} />
+      <svg viewBox="0 0 64 64" fill="none" className="w-full h-full">
+        <defs>
+          <radialGradient id={`crestGlow-${crestKey}`} cx="50%" cy="58%" r="52%">
+            <stop offset="0%" stopColor={crest.glow} stopOpacity="0.48" />
+            <stop offset="65%" stopColor={crest.outerFlame} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={crest.bg} stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <rect width="64" height="64" fill={crest.bg} />
+        <circle cx="32" cy="36" r="26" fill={`url(#crestGlow-${crestKey})`} />
+        {/* Blazing Outer Flame Tongue */}
+        <path
+          d="M33 10 C39 19 47 26 47 37 C47 46 40.3 53 32 53 C23.7 53 17 46 17 37 C17 30 21 24 25 19 C24.5 23.5 27 26 29 26.5 C28.2 20 30.2 14.2 33 10 Z"
+          fill={crest.outerFlame}
+        />
+        {/* Radiant Mid Flame */}
+        <path
+          d="M32.8 18.5 C37 25 42 30 42 38 C42 44.2 37.5 49 32 49 C26.5 49 22 44.2 22 38 C22 32.8 25.2 28.5 28 25.5 C28.2 28.5 30 30 31.2 30.2 C30.6 25.8 31.5 21.5 32.8 18.5 Z"
+          fill={crest.midFlame}
+        />
+        {/* White-Hot Inner Lightning-Flame Core */}
+        <path
+          d="M34.2 26 L27.5 36.5 H32.4 L30.2 45.8 L37.8 34.8 H32.5 Z"
+          fill={crest.coreFlame}
+        />
+      </svg>
+      {mood !== 'neutral' && (
+        <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#140D0A]">
+          <ExpressionFaceIcon mood={mood} className="w-4 h-4" />
+        </span>
+      )}
     </div>
   );
 }

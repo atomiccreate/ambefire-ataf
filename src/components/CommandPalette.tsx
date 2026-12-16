@@ -23,6 +23,8 @@ import {
 } from '../types';
 import { getModelsForMode } from '../models';
 import { getTranslations } from '../i18n';
+import { APP_RELEASE_LABEL } from '../release';
+import type { PhaseOneTab } from './PhaseOneHub';
 
 export interface CommandPaletteAction {
   id: string;
@@ -46,6 +48,7 @@ interface CommandPaletteProps {
   onNavigate: (section: AppSection, game?: GameType) => void;
   onSelectThinkMode?: (think: ThinkMode) => void;
   onOpenSettings: (tab?: 'ai' | 'display' | 'workspace' | 'data') => void;
+  onOpenPhaseHub?: (tab?: PhaseOneTab) => void;
 }
 
 // Safe recursive-descent arithmetic evaluator (no eval / Function)
@@ -142,6 +145,7 @@ export function CommandPalette({
   thinkMode,
   onNavigate,
   onOpenSettings,
+  onOpenPhaseHub,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -161,6 +165,17 @@ export function CommandPalette({
 
   const actions = useMemo<CommandPaletteAction[]>(() => {
     const list: CommandPaletteAction[] = [
+      ...(onOpenPhaseHub
+        ? [
+            {
+              id: 'open-phase1',
+              category: ct.catNavigate,
+              label: `Amberfire ${APP_RELEASE_LABEL} Updates`,
+              keywords: 'phase 1 version atf-1- full updates changelog shortcuts guide',
+              run: () => onOpenPhaseHub('updates'),
+            },
+          ]
+        : []),
       ...(isSignedIn
         ? [
             {
@@ -256,7 +271,7 @@ export function CommandPalette({
         id: 'nav-admin',
         category: ct.catNavigate,
         label: t.nav.admin,
-        keywords: 'admin console atomic psd telemetry shutdown suspend chat leaderboard',
+        keywords: 'admin console atomic psd telemetry shutdown suspend chat leaderboard shifts timer schedule handoff',
         run: () => onNavigate('admin'),
       });
     }
@@ -302,7 +317,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [ct, t, mode, isSignedIn, isAdmin, activeModel, thinkMode, onNavigate, onOpenSettings]);
+  }, [ct, t, mode, isSignedIn, isAdmin, activeModel, thinkMode, onNavigate, onOpenSettings, onOpenPhaseHub]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

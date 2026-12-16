@@ -43,6 +43,7 @@ import { LANGUAGE_OPTIONS, getTranslations } from '../i18n';
 import { getModelsForMode, resolveModelForMode } from '../models';
 import { DEFAULT_APP_SETTINGS } from '../settings';
 import { playCompletionDing } from '../utils/sound';
+import { APP_RELEASE_LABEL } from '../release';
 
 export type SettingsTab = 'ai' | 'display' | 'workspace' | 'data';
 
@@ -65,6 +66,7 @@ interface SettingsModalProps {
   onOpenThemes: () => void;
   onNavigateSection: (section: AppSection) => void;
   onOpenAuth: () => void;
+  onOpenPhaseHub?: () => void;
   onClearSavedChats: () => void;
   onClearCodeHistory: () => void;
 }
@@ -97,6 +99,7 @@ export function SettingsModal({
   onOpenThemes,
   onNavigateSection,
   onOpenAuth,
+  onOpenPhaseHub,
   onClearSavedChats,
   onClearCodeHistory,
 }: SettingsModalProps) {
@@ -1014,6 +1017,30 @@ export function SettingsModal({
                   <RotateCcw className="w-3.5 h-3.5" />
                   {t.settings.resetDefaultsBtn}
                 </button>
+              </div>
+
+              {/* Release & Version Info */}
+              <div
+                className={`p-3.5 rounded-lg border ${theme.border} ${theme.bgSubtle} flex flex-wrap items-center justify-between gap-3`}
+              >
+                <div>
+                  <div className="text-xs font-semibold">Amberfire Release</div>
+                  <div className={`text-[11px] font-mono ${theme.textSecondary}`}>
+                    {APP_RELEASE_LABEL}
+                  </div>
+                </div>
+                {onOpenPhaseHub && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPhaseHub();
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md ${theme.accentBg} ${theme.accentHover} text-white whitespace-nowrap`}
+                  >
+                    Open Phase 1 Hub
+                  </button>
+                )}
               </div>
             </div>
           )}

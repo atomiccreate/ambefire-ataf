@@ -17,18 +17,31 @@ import {
   Users,
   Search,
   Activity,
+  Play,
+  Pause,
+  RotateCcw,
+  FileDown,
+  CalendarClock,
+  Plus,
 } from 'lucide-react';
 import {
   ATOMIC_PSD_ADMIN_EMAILS,
+  createAdminShift,
   deleteAdminChatMessage,
+  deleteAdminShift,
   deleteLeaderboardEntryAdmin,
   getFirebaseIdToken,
+  loadAdminUsersAndRecentHistory,
   sendAdminChatMessage,
   setUserShutdownAdmin,
+  updateAdminShiftStatus,
 } from '../firebase';
 import {
   AdminChatMessage,
   AdminChatTag,
+  AdminShiftFocusArea,
+  AdminShiftRecord,
+  AdminShiftStatus,
   AppSection,
   AtomicPsdReport,
   AtomicPsdStatus,
@@ -37,6 +50,9 @@ import {
   SuspendedUserRecord,
   ThemeDefinition,
 } from '../types';
+import { downloadMarkdownAsPdf } from '../utils/pdf';
+import { playCompletionDing } from '../utils/sound';
+import { APP_VERSION } from '../release';
 
 interface AdminConsoleProps {
   theme: ThemeDefinition;
@@ -44,13 +60,32 @@ interface AdminConsoleProps {
   adminName: string;
   securityReports: AtomicPsdReport[];
   adminChatMessages: AdminChatMessage[];
+  adminShifts: AdminShiftRecord[];
   suspendedUsers: SuspendedUserRecord[];
   leaderboard: LeaderboardEntry[];
+  completionDing?: boolean;
   onReviewReport: (reportId: string, status: AtomicPsdStatus, adminNote: string) => Promise<void>;
   onSwitchToRealApp: (section?: AppSection) => void;
 }
 
-type AdminTab = 'commands' | 'psd' | 'chat' | 'leaderboard';
+type AdminTab = 'commands' | 'psd' | 'shifts' | 'chat' | 'leaderboard';
+
+const ADMIN_FOCUS_PAD_KEY = 'amberfire_admin_focus_pad_v1';
+
+const FOCUS_AREA_LABELS: Record<AdminShiftFocusArea, string> = {
+  atomic_psd: 'Atomic PSD Monitor',
+  ai_telemetry: 'AI Telemetry & Quotas',
+  leaderboard: 'Games & Rankings Audit',
+  full_watch: 'Full Platform Watch',
+  general: 'General Operations',
+};
+
+function formatShiftClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 interface TerminalLine {
   id: string;
@@ -66,14 +101,36 @@ function formatAgo(ms: number): string {
   return new Date(ms).toLocaleDateString();
 }
 
+function formatBytes(rawBytes: number): string {
+  const bytes = Math.max(0, Number(rawBytes) || 0);
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function buildCommandDocLines(
+  header: string,
+  commands: Array<{ cmd: string; desc: string }>
+): Array<Omit<TerminalLine, 'id'>> {
+  const lines: Array<Omit<TerminalLine, 'id'>> = [{ kind: 'out', text: header }];
+  for (const item of commands) {
+    lines.push({ kind: 'out', text: `  ${item.cmd}` });
+    lines.push({ kind: 'out', text: `      -> ${item.desc}` });
+  }
+  return lines;
+}
+
 export function AdminConsole({
   theme,
   adminEmail,
   adminName,
   securityReports,
   adminChatMessages,
+  adminShifts,
   suspendedUsers,
   leaderboard,
+  completionDing = true,
   onReviewReport,
   onSwitchToRealApp,
 }: AdminConsoleProps) {
@@ -87,9 +144,14 @@ export function AdminConsole({
   const [serverStats, setServerStats] = useState({
     uptimeSec: 0,
     totalAiRequests: 0,
+    totalWebRequests: 0,
+    totalBytesIn: 0,
+    totalBytesOut: 0,
     activeRests: 0,
     suspendedCount: 0,
   });
+  const serverStatsRef = useRef(serverStats);
+  serverStatsRef.current = serverStats;
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
@@ -98,7 +160,7 @@ export function AdminConsole({
     {
       id: 'boot-1',
       kind: 'out',
-      text: `Amberfire Admin Console ready for ${adminEmail}. Type /help to list all admin commands.`,
+      text: `Amberfire Admin CLI ready for ${adminEmail}. Type /help, atom help, or web help (try: web band/width, web u- atom -1, atom u- all check/.(random)).`,
     },
   ]);
   const [cmdInput, setCmdInput] = useState('');
@@ -111,6 +173,30 @@ export function AdminConsole({
   const [userSearch, setUserSearch] = useState('');
   const [manualUserKey, setManualUserKey] = useState('');
   const [manualReason, setManualReason] = useState('');
+
+  // Admin Focus Pad, Shift Timer & Shared Monitor Shifts state
+  const [shiftPresetMins, setShiftPresetMins] = useState<15 | 25 | 45 | 60>(25);
+  const [shiftSecondsLeft, setShiftSecondsLeft] = useState(25 * 60);
+  const [shiftTimerRunning, setShiftTimerRunning] = useState(false);
+  const [shiftTimerCompleted, setShiftTimerCompleted] = useState(false);
+  const [completedSprints, setCompletedSprints] = useState(0);
+  const [adminNotes, setAdminNotes] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ADMIN_FOCUS_PAD_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [shiftAssignedEmail, setShiftAssignedEmail] = useState<string>(
+    () => adminEmail || ATOMIC_PSD_ADMIN_EMAILS[0]
+  );
+  const [shiftFocusArea, setShiftFocusArea] = useState<AdminShiftFocusArea>('atomic_psd');
+  const [shiftDate, setShiftDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [shiftStartTime, setShiftStartTime] = useState<string>('09:00');
+  const [shiftEndTime, setShiftEndTime] = useState<string>('10:00');
+  const [shiftDurationMins, setShiftDurationMins] = useState<number>(60);
+  const [shiftNotes, setShiftNotes] = useState<string>('');
+  const [savingShift, setSavingShift] = useState(false);
 
   // Admin Chat state
   const [chatInput, setChatInput] = useState('');
@@ -128,33 +214,43 @@ export function AdminConsole({
     ]);
   };
 
-  const fetchAdminTelemetry = async (silent = false) => {
+  const fetchAdminTelemetry = async (silent = false): Promise<ServerTelemetryUser[]> => {
     if (!silent) setLoadingTelemetry(true);
     try {
       const token = await getFirebaseIdToken();
-      if (!token) return;
+      if (!token) return telemetryUsers;
       const resp = await fetch('/api/admin/telemetry', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!resp.ok) return;
+      if (!resp.ok) return telemetryUsers;
       const data = (await resp.json()) as {
         serverUptimeSec: number;
         totalAiRequests: number;
+        totalWebRequests?: number;
+        totalBytesIn?: number;
+        totalBytesOut?: number;
         activeRests: number;
         suspendedCount: number;
         globalAiPaused: { paused: boolean; reason: string; by: string };
         users: ServerTelemetryUser[];
       };
-      setTelemetryUsers(data.users || []);
+      const users = data.users || [];
+      setTelemetryUsers(users);
       setGlobalAiPaused(data.globalAiPaused || { paused: false, reason: '', by: '' });
-      setServerStats({
+      const nextStats = {
         uptimeSec: data.serverUptimeSec || 0,
         totalAiRequests: data.totalAiRequests || 0,
+        totalWebRequests: data.totalWebRequests || 0,
+        totalBytesIn: data.totalBytesIn || 0,
+        totalBytesOut: data.totalBytesOut || 0,
         activeRests: data.activeRests || 0,
         suspendedCount: data.suspendedCount || 0,
-      });
+      };
+      setServerStats(nextStats);
+      serverStatsRef.current = nextStats;
+      return users;
     } catch {
-      // ignore transient network errors
+      return telemetryUsers;
     } finally {
       if (!silent) setLoadingTelemetry(false);
     }
@@ -175,6 +271,34 @@ export function AdminConsole({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [adminChatMessages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ADMIN_FOCUS_PAD_KEY, adminNotes);
+    } catch {
+      // ignore storage errors
+    }
+  }, [adminNotes]);
+
+  useEffect(() => {
+    if (!shiftTimerRunning) return;
+    const id = window.setInterval(() => {
+      setShiftSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setShiftTimerRunning(false);
+          setShiftTimerCompleted(true);
+          setCompletedSprints((c) => c + 1);
+          if (completionDing) {
+            playCompletionDing(true);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [shiftTimerRunning, completionDing]);
 
   const adminPost = async (path: string, body: Record<string, unknown>) => {
     const token = await getFirebaseIdToken();
@@ -290,24 +414,800 @@ export function AdminConsole({
       switch (cmd) {
         case 'help':
         case '?':
+          appendLines(
+            buildCommandDocLines('Available Admin Commands (what each command does):', [
+              {
+                cmd: 'atom help',
+                desc: 'Shows all git-style `atom` commands with a clear explanation underneath each command.',
+              },
+              {
+                cmd: 'atom u- check user(<username>)',
+                desc: 'Inspects a specific user’s recent AI queries, AI responses, saved chats, age group, and PSD flags.',
+              },
+              {
+                cmd: 'atom u- all check / atom u- all check/.(random)',
+                desc: 'Audits recent history across all tracked users, or shuffles them into a random audit sample.',
+              },
+              {
+                cmd: 'web band/width',
+                desc: 'Displays live server-wide and per-user inbound/outbound web bandwidth, payload averages, and browser link speed.',
+              },
+              {
+                cmd: 'web u- atom -1',
+                desc: 'Checks the latest 1 (-1) active user’s web bandwidth, bytes in/out, response latency, and last request (-N or all supported).',
+              },
+              {
+                cmd: '/status',
+                desc: 'Checks server uptime, total AI requests, active cooldown breaks, suspensions, and PSD report counts.',
+              },
+              {
+                cmd: '/users',
+                desc: 'Lists all active & flagged users currently tracked in live server telemetry.',
+              },
+              {
+                cmd: '/psd list | /psd pending | /psd high',
+                desc: 'Inspects the Atomic PSD security queue (all, pending review, or high severity).',
+              },
+              {
+                cmd: '/psd resolve <id> <safe|issue|dismiss>',
+                desc: 'Marks an Atomic PSD security report as reviewed safe, confirmed issue, or dismissed.',
+              },
+              {
+                cmd: '/shutdown <userKey> [reason]',
+                desc: 'Immediately shuts down AI access for a suspicious or abusive user key.',
+              },
+              {
+                cmd: '/restore <userKey>',
+                desc: 'Restores AI access for a previously shut-down user.',
+              },
+              {
+                cmd: '/break <userKey> [secs]',
+                desc: 'Places a temporary AI cooldown break (default 60s) on a specific user.',
+              },
+              {
+                cmd: '/clearbreak <userKey>',
+                desc: 'Removes an active AI cooldown break from a user immediately.',
+              },
+              {
+                cmd: '/globalpause on|off [reason]',
+                desc: 'Emergency-pauses or resumes all Amberfire AI generation routes globally.',
+              },
+              {
+                cmd: '/leaderboard | /lb reset <userId>',
+                desc: 'Views the top 10 Games Arena players or resets a player’s leaderboard record.',
+              },
+              {
+                cmd: '/shifts | /clockin <area> [mins]',
+                desc: 'Lists shared admin monitor shifts or clocks you in to a live watch shift.',
+              },
+              {
+                cmd: '/announce <message>',
+                desc: 'Broadcasts an alert message into Admin Team Chat for all verified admins.',
+              },
+              {
+                cmd: '/goto <section> | /app',
+                desc: 'Switches out of the Admin Console into any live Amberfire app page.',
+              },
+              {
+                cmd: '/resettelemetry | /clear',
+                desc: 'Resets server telemetry & bandwidth counters, or clears the terminal screen.',
+              },
+            ])
+          );
+          break;
+
+        case 'web': {
+          const webSub = (arg1 || 'help').toLowerCase();
+          const fullTail = parts.slice(1).join(' ').trim();
+
+          if (webSub === 'help' || webSub === '--help' || webSub === '-h') {
+            appendLines(
+              buildCommandDocLines('web — Live Web Bandwidth & User Transfer Monitor:', [
+                {
+                  cmd: 'web band/width',
+                  desc: 'Shows live server inbound/outbound bytes, total web transfer, average payload size, browser link speed, and per-user bandwidth.',
+                },
+                {
+                  cmd: 'web u- atom -1',
+                  desc: 'Inspects the latest 1 (-1) active user’s web bandwidth (bytes in/out), latency, route, and most recent request.',
+                },
+                {
+                  cmd: 'web u- atom -5 | web u- atom all',
+                  desc: 'Audits web bandwidth for the latest N active users or all tracked users.',
+                },
+              ])
+            );
+            break;
+          }
+
+          if (
+            webSub === 'band/width' ||
+            webSub === 'bandwidth' ||
+            webSub === 'bw' ||
+            /^band\/?width$/i.test(webSub)
+          ) {
+            const latest = await fetchAdminTelemetry(true);
+            const st = serverStatsRef.current;
+            const totalIn = st.totalBytesIn;
+            const totalOut = st.totalBytesOut;
+            const combined = totalIn + totalOut;
+            const avgBytes = st.totalWebRequests > 0 ? combined / st.totalWebRequests : 0;
+
+            const navConn = (
+              navigator as Navigator & {
+                connection?: { effectiveType?: string; downlink?: number; rtt?: number };
+              }
+            ).connection;
+            const linkInfo = navConn
+              ? `Link: ${navConn.effectiveType || 'unknown'} · Downlink: ${navConn.downlink ?? '?'} Mbps · RTT: ${navConn.rtt ?? '?'} ms`
+              : 'Client link speed metrics unavailable in this browser; showing live server byte telemetry.';
+
+            const sortedUsers = [...latest].sort(
+              (a, b) => (b.bytesIn || 0) + (b.bytesOut || 0) - ((a.bytesIn || 0) + (a.bytesOut || 0))
+            );
+
+            const outLines: Array<Omit<TerminalLine, 'id'>> = [
+              {
+                kind: 'out',
+                text: `WEB BAND/WIDTH — Total Transfer: ${formatBytes(combined)} (In: ${formatBytes(totalIn)} | Out: ${formatBytes(totalOut)})`,
+              },
+              {
+                kind: 'out',
+                text: `Requests: ${st.totalWebRequests} web (${st.totalAiRequests} AI) | Avg Payload/Req: ${formatBytes(avgBytes)} | Uptime: ${st.uptimeSec}s`,
+              },
+              { kind: 'out', text: linkInfo },
+            ];
+
+            if (sortedUsers.length === 0) {
+              outLines.push({
+                kind: 'warn',
+                text: 'No per-user web transfer recorded yet since server boot.',
+              });
+            } else {
+              for (const u of sortedUsers.slice(0, 10)) {
+                const uIn = u.bytesIn || 0;
+                const uOut = u.bytesOut || 0;
+                outLines.push({
+                  kind: 'out',
+                  text: `  ${u.userName} (${u.userKey}) · Total: ${formatBytes(uIn + uOut)} (In ${formatBytes(uIn)} / Out ${formatBytes(uOut)}) · Last: ${u.lastDurationMs ?? 0}ms · ${u.lastRoute}`,
+                });
+              }
+            }
+            appendLines(outLines);
+            break;
+          }
+
+          if (webSub === 'u-' || webSub === 'u' || webSub === 'user-') {
+            const latest = await fetchAdminTelemetry(true);
+            const sorted = [...latest].sort((a, b) => b.lastSeenMs - a.lastSeenMs);
+            const countMatch = fullTail.match(/-(\d+)/);
+            const wantsAll = /\ball\b/i.test(fullTail);
+            const takeCount = wantsAll ? sorted.length : countMatch ? Math.max(1, Math.min(20, Number(countMatch[1]))) : 1;
+
+            const userFilter = fullTail
+              .replace(/\bu-?\b/gi, ' ')
+              .replace(/\buser-?\b/gi, ' ')
+              .replace(/\batom\b/gi, ' ')
+              .replace(/\ball\b/gi, ' ')
+              .replace(/-\d+/g, ' ')
+              .trim()
+              .toLowerCase();
+
+            const filtered = userFilter
+              ? sorted.filter(
+                  (u) =>
+                    u.userName.toLowerCase().includes(userFilter) ||
+                    u.userKey.toLowerCase().includes(userFilter)
+                )
+              : sorted;
+
+            const picked = filtered.slice(0, takeCount);
+            if (picked.length === 0) {
+              appendLines([
+                {
+                  kind: 'warn',
+                  text: userFilter
+                    ? `web u- atom -${takeCount}: no active user matched "${userFilter}".`
+                    : 'web u- atom -1: no live user bandwidth transfers recorded yet since server boot.',
+                },
+              ]);
+              break;
+            }
+
+            const outLines: Array<Omit<TerminalLine, 'id'>> = [
+              {
+                kind: 'out',
+                text: `web u- atom ${wantsAll ? 'all' : `-${takeCount}`} — Latest ${picked.length} user bandwidth profile(s):`,
+              },
+            ];
+
+            for (const u of picked) {
+              const uIn = u.bytesIn || 0;
+              const uOut = u.bytesOut || 0;
+              const latestHist = u.recentHistory?.[0];
+              outLines.push({
+                kind: u.suspended ? 'err' : u.misuseFlags > 0 ? 'warn' : 'out',
+                text: `  @ ${u.userName} (${u.userKey}) · Age Group: ${u.ageGroup || 'Unknown'} · Seen ${formatAgo(u.lastSeenMs)}`,
+              });
+              outLines.push({
+                kind: 'out',
+                text: `    Total Bandwidth: ${formatBytes(uIn + uOut)} (In: ${formatBytes(uIn)} | Out: ${formatBytes(uOut)}) across ${u.requestCount} reqs`,
+              });
+              outLines.push({
+                kind: 'out',
+                text: `    Latest (-1) Req: ${u.lastRoute} · In ${formatBytes(u.lastBytesIn || 0)} / Out ${formatBytes(u.lastBytesOut || 0)} · Latency ${u.lastDurationMs || 0}ms`,
+              });
+              if (latestHist) {
+                outLines.push({
+                  kind: 'out',
+                  text: `    Latest (-1) Exchange: Q: "${latestHist.userQuery.slice(0, 100)}" -> AI: "${latestHist.aiResponse.slice(0, 100)}"`,
+                });
+              }
+            }
+            appendLines(outLines);
+            break;
+          }
+
           appendLines([
-            { kind: 'out', text: 'Available Admin Commands:' },
-            { kind: 'out', text: '  /status                         — Server health, AI requests, cooldowns, PSD counts' },
-            { kind: 'out', text: '  /users                          — List active & flagged users from server telemetry' },
-            { kind: 'out', text: '  /psd list | pending | high      — Inspect Atomic PSD security queue' },
-            { kind: 'out', text: '  /psd resolve <id> <safe|issue|dismiss> — Review an Atomic PSD report' },
-            { kind: 'out', text: '  /shutdown <userKey> [reason]    — Shut down a suspicious/abusing account' },
-            { kind: 'out', text: '  /restore <userKey>              — Restore a shut-down account' },
-            { kind: 'out', text: '  /break <userKey> [secs]         — Put user on AI demand break (default 60s)' },
-            { kind: 'out', text: '  /clearbreak <userKey>           — Clear active AI demand break' },
-            { kind: 'out', text: '  /globalpause on|off [reason]    — Emergency pause or resume all AI routes' },
-            { kind: 'out', text: '  /leaderboard                    — Show top 10 ranked players in Games Arena' },
-            { kind: 'out', text: '  /lb reset <userId>              — Remove player entry from Games Leaderboard' },
-            { kind: 'out', text: '  /announce <message>             — Broadcast message into Admin Team Chat' },
-            { kind: 'out', text: '  /goto <chat|code|games|work|connect|family|roasts|themes> | /app — Switch to real app' },
-            { kind: 'out', text: '  /resettelemetry | /clear        — Reset counters or clear terminal output' },
+            {
+              kind: 'err',
+              text: `Unknown web subcommand "${webSub}". Type \`web help\` to see web band/width and web u- atom -1.`,
+            },
           ]);
           break;
+        }
+
+        case 'atom': {
+          const sub = (arg1 || 'help').toLowerCase();
+          const atomRest = parts.slice(2).join(' ').trim();
+
+          if (sub === 'help' || sub === '--help' || sub === '-h') {
+            appendLines(
+              buildCommandDocLines('atom — Amberfire Git-Style Operations CLI (what each command does):', [
+                {
+                  cmd: 'atom status',
+                  desc: 'Shows working tree state: server uptime, AI Gateway status, pending Atomic PSD count, and active monitor shifts.',
+                },
+                {
+                  cmd: 'atom log [count]',
+                  desc: 'Displays a chronological commit-style feed of recent AI queries/responses, PSD reports, and Admin actions.',
+                },
+                {
+                  cmd: 'atom u- check user(<username>)',
+                  desc: 'Inspects a specific user’s recent AI queries, AI responses, saved Firestore chats, age group, and PSD flags.',
+                },
+                {
+                  cmd: 'atom u- all check',
+                  desc: 'Audits recent history across all active and saved users sorted by latest activity.',
+                },
+                {
+                  cmd: 'atom u- all check/.(random)',
+                  desc: 'Randomly shuffles tracked users and samples their recent queries, responses, and safety status.',
+                },
+                {
+                  cmd: 'web band/width',
+                  desc: 'Displays live server-wide and per-user inbound/outbound web bandwidth and link diagnostics.',
+                },
+                {
+                  cmd: 'web u- atom -1',
+                  desc: 'Checks the latest 1 (-1) active user’s web bandwidth, bytes in/out, latency, and most recent request.',
+                },
+                {
+                  cmd: 'atom branch',
+                  desc: 'Lists all available Amberfire app sections you can switch to.',
+                },
+                {
+                  cmd: 'atom checkout <section>',
+                  desc: 'Switches straight into a real app section (chat, code, games, work, connect, family, roasts, themes).',
+                },
+                {
+                  cmd: 'atom diff',
+                  desc: 'Shows the delta between pending vs. resolved PSD reports and active vs. cooling-down users.',
+                },
+                {
+                  cmd: 'atom show <reportId|userKey|username>',
+                  desc: 'Prints the full inspection card (age group, query, AI response, status) for a PSD report or live user.',
+                },
+                {
+                  cmd: 'atom blame',
+                  desc: 'Ranks users with the highest misuse flags, rate cooldown hits, and suspensions.',
+                },
+                {
+                  cmd: 'atom tag [all|pending|high|safe|issue]',
+                  desc: 'Filters Atomic PSD security reports by severity or review status tag.',
+                },
+                {
+                  cmd: 'atom commit -m "<note>"',
+                  desc: 'Posts an official [ATOM COMMIT] action entry directly into Admin Team Chat.',
+                },
+                {
+                  cmd: 'atom stash [note]',
+                  desc: 'Reads your Admin Focus Pad scratchpad or appends a quick note to it.',
+                },
+                {
+                  cmd: 'atom reset <userKey>',
+                  desc: 'Restores a shut-down user and clears any active AI demand cooldowns.',
+                },
+                {
+                  cmd: 'atom clean | atom init',
+                  desc: 'Resets server telemetry & bandwidth counters (`clean`) or refreshes live telemetry sync (`init`).',
+                },
+              ])
+            );
+            break;
+          }
+
+          if (sub === 'web' || sub === 'bandwidth' || sub === 'band/width') {
+            const mapped =
+              sub === 'web'
+                ? `web ${atomRest || 'band/width'}`
+                : 'web band/width';
+            await runCliCommand(mapped);
+            break;
+          }
+
+          if (sub === 'init' || sub === 'fetch' || sub === 'pull') {
+            const latest = await fetchAdminTelemetry(true);
+            appendLines([
+              {
+                kind: 'out',
+                text: `Initialized & synced Amberfire atom workspace (${latest.length} live user nodes, ${securityReports.length} PSD records).`,
+              },
+            ]);
+            break;
+          }
+
+          if (sub === 'status') {
+            const latest = await fetchAdminTelemetry(true);
+            const activeShiftsCount = adminShifts.filter((s) => s.status === 'active').length;
+            const pendingCount = securityReports.filter((r) => r.status === 'pending_review').length;
+            const highCount = securityReports.filter((r) => r.severity === 'high').length;
+            appendLines([
+              { kind: 'out', text: `On branch amberfire/${APP_VERSION} · Admin: ${adminEmail}` },
+              {
+                kind: globalAiPaused.paused ? 'err' : 'out',
+                text: `AI Gateway: ${globalAiPaused.paused ? `PAUSED (${globalAiPaused.reason})` : 'LIVE'} | Requests: ${serverStats.totalAiRequests} | Uptime: ${serverStats.uptimeSec}s`,
+              },
+              {
+                kind: pendingCount > 0 || highCount > 0 ? 'warn' : 'out',
+                text: `Atomic PSD: ${pendingCount} pending review (${highCount} high severity, ${securityReports.length} total) | Live Users: ${latest.length} | Active Breaks: ${serverStats.activeRests} | Suspensions: ${Math.max(serverStats.suspendedCount, activeSuspensions.length)} | Active Shifts: ${activeShiftsCount}`,
+              },
+            ]);
+            break;
+          }
+
+          if (sub === 'log') {
+            const maxItems = Math.max(3, Math.min(30, Number(parts[2]) || 12));
+            const latest = await fetchAdminTelemetry(true);
+            const commits: Array<{ atMs: number; kind: TerminalLine['kind']; text: string }> = [];
+
+            for (const u of latest) {
+              const hist = u.recentHistory && u.recentHistory.length > 0
+                ? u.recentHistory
+                : (u.lastUserQuery || u.lastAiResponse)
+                ? [
+                    {
+                      atMs: u.lastSeenMs,
+                      route: u.lastRoute,
+                      ageGroup: u.ageGroup || 'Unknown',
+                      userQuery: u.lastUserQuery || '',
+                      aiResponse: u.lastAiResponse || '',
+                      flagSummary: u.lastFlagSummary,
+                    },
+                  ]
+                : [];
+              for (const h of hist.slice(0, 4)) {
+                const hash = Math.abs(h.atMs).toString(16).slice(-7);
+                commits.push({
+                  atMs: h.atMs,
+                  kind: h.flagSummary ? 'warn' : 'out',
+                  text: `commit ${hash} [AI · ${u.userName} · ${h.ageGroup}] (${formatAgo(h.atMs)}) Q: "${h.userQuery.slice(0, 90)}" -> A: "${h.aiResponse.slice(0, 90)}"${h.flagSummary ? ` [${h.flagSummary}]` : ''}`,
+                });
+              }
+            }
+
+            for (const r of securityReports.slice(0, 10)) {
+              commits.push({
+                atMs: r.createdAtMs,
+                kind: r.severity === 'high' ? 'err' : 'warn',
+                text: `commit ${r.id.slice(-7)} [PSD:${r.severity.toUpperCase()}] ${r.reporterName} (${r.ageGroup || 'Unknown'}) · ${r.summary}${r.userQuery ? ` | Q: "${r.userQuery.slice(0, 70)}"` : ''}`,
+              });
+            }
+
+            for (const m of adminChatMessages.slice(-6)) {
+              commits.push({
+                atMs: m.createdAtMs,
+                kind: 'out',
+                text: `commit ${m.id.slice(-7)} [ADMIN:${m.tag.toUpperCase()}] ${m.senderName}: ${m.text.slice(0, 100)}`,
+              });
+            }
+
+            commits.sort((a, b) => b.atMs - a.atMs);
+            if (commits.length === 0) {
+              appendLines([{ kind: 'warn', text: 'No recent atom commit history recorded yet.' }]);
+            } else {
+              appendLines(commits.slice(0, maxItems).map(({ kind, text }) => ({ kind, text })));
+            }
+            break;
+          }
+
+          if (sub === 'u-' || sub === 'user-' || sub === 'u') {
+            const rawTail = atomRest;
+            const isRandom = /(\.?\/?\(?random\)?|--random|\brandom\b)/i.test(rawTail);
+            const isAll = /\ball\b/i.test(rawTail) && !/user\([^)]+\)/i.test(rawTail);
+
+            let targetUser = '';
+            const parenMatch = rawTail.match(/user\(([^)]+)\)/i);
+            if (parenMatch) {
+              targetUser = parenMatch[1].trim();
+            } else if (!isAll) {
+              const cleaned = rawTail
+                .replace(/\.?\/?\(?random\)?/gi, ' ')
+                .replace(/--random/gi, ' ')
+                .replace(/\bcheck\b/gi, ' ')
+                .replace(/\buser\b/gi, ' ')
+                .replace(/[()]/g, ' ')
+                .trim();
+              targetUser = cleaned;
+            }
+
+            if (!isAll && !targetUser && !isRandom) {
+              appendLines([
+                {
+                  kind: 'err',
+                  text: 'Usage: atom u- check user(<username>) | atom u- all check | atom u- all check/.(random)',
+                },
+              ]);
+              break;
+            }
+
+            const effectiveAll = isAll || (!targetUser && isRandom);
+            const [latestTelemetry, firestoreUsers] = await Promise.all([
+              fetchAdminTelemetry(true),
+              loadAdminUsersAndRecentHistory({
+                target: effectiveAll ? undefined : targetUser,
+                all: effectiveAll,
+                random: isRandom,
+                maxUsers: effectiveAll ? 10 : 5,
+              }).catch(() => []),
+            ]);
+
+            type MergedUserAudit = {
+              key: string;
+              name: string;
+              ageGroup: string;
+              status: string;
+              statsLine: string;
+              historyLines: Array<{ kind: TerminalLine['kind']; text: string }>;
+            };
+
+            const mergedMap = new Map<string, MergedUserAudit>();
+            const upsertAudit = (key: string, init: Partial<MergedUserAudit>) => {
+              const normKey = key.trim();
+              const existing = mergedMap.get(normKey);
+              if (existing) {
+                if (init.name && existing.name === existing.key) existing.name = init.name;
+                if (init.ageGroup && existing.ageGroup === 'Unknown') existing.ageGroup = init.ageGroup;
+                if (init.status) existing.status = init.status;
+                if (init.statsLine) existing.statsLine = `${existing.statsLine} | ${init.statsLine}`.replace(/^ \| /, '');
+                if (init.historyLines) existing.historyLines.push(...init.historyLines);
+                return;
+              }
+              mergedMap.set(normKey, {
+                key: normKey,
+                name: init.name || normKey,
+                ageGroup: init.ageGroup || 'Unknown',
+                status: init.status || 'ACTIVE',
+                statsLine: init.statsLine || '',
+                historyLines: init.historyLines ? [...init.historyLines] : [],
+              });
+            };
+
+            const matchesTarget = (candidates: Array<string | undefined>) => {
+              if (effectiveAll) return true;
+              const needle = targetUser.toLowerCase();
+              return candidates.some((c) => c && c.toLowerCase().includes(needle));
+            };
+
+            for (const u of latestTelemetry) {
+              const bareKey = u.userKey.replace(/^uid:/, '');
+              if (!matchesTarget([u.userName, u.userKey, bareKey])) continue;
+              const hist = u.recentHistory && u.recentHistory.length > 0
+                ? u.recentHistory
+                : (u.lastUserQuery || u.lastAiResponse)
+                ? [
+                    {
+                      atMs: u.lastSeenMs,
+                      route: u.lastRoute,
+                      ageGroup: u.ageGroup || 'Unknown',
+                      userQuery: u.lastUserQuery || '',
+                      aiResponse: u.lastAiResponse || '',
+                      flagSummary: u.lastFlagSummary,
+                    },
+                  ]
+                : [];
+              upsertAudit(bareKey, {
+                name: u.userName,
+                ageGroup: u.ageGroup || (u.isGuest ? 'Guest (18+)' : 'Unknown'),
+                status: u.suspended ? 'SHUT DOWN' : u.restUntilMs > Date.now() ? 'RESTING' : 'ACTIVE',
+                statsLine: `reqs=${u.requestCount}, cooldowns=${u.rateRestHits}, flags=${u.misuseFlags}`,
+                historyLines: hist.slice(0, effectiveAll ? 3 : 8).map((h) => ({
+                  kind: (h.flagSummary ? 'warn' : 'out') as TerminalLine['kind'],
+                  text: `    [Live ${formatAgo(h.atMs)} · ${h.route}] Q: "${h.userQuery.slice(0, 140)}" -> AI: "${h.aiResponse.slice(0, 140)}"${h.flagSummary ? ` (${h.flagSummary})` : ''}`,
+                })),
+              });
+            }
+
+            for (const fsUser of firestoreUsers) {
+              if (!matchesTarget([fsUser.displayName, fsUser.email, fsUser.uid])) continue;
+              const fsLines: Array<{ kind: TerminalLine['kind']; text: string }> = [];
+              for (const c of fsUser.chats.slice(0, effectiveAll ? 2 : 4)) {
+                fsLines.push({
+                  kind: 'out',
+                  text: `    [Saved Chat "${c.title}" · ${c.mode}${c.updatedAtMs ? ` · ${formatAgo(c.updatedAtMs)}` : ''}]`,
+                });
+                for (const turn of c.recentTurns.slice(0, effectiveAll ? 2 : 4)) {
+                  fsLines.push({
+                    kind: 'out',
+                    text: `      ${turn.role === 'user' ? 'User' : 'AI'}: "${turn.text.replace(/\s+/g, ' ').slice(0, 130)}"`,
+                  });
+                }
+              }
+              upsertAudit(fsUser.uid, {
+                name: fsUser.displayName,
+                ageGroup: fsUser.ageGroup,
+                statsLine: `games=${fsUser.gamesPlayed} (${fsUser.gamesWon}W), roasts=${fsUser.roastsGenerated}`,
+                historyLines: fsLines,
+              });
+            }
+
+            for (const rep of securityReports) {
+              const bareUid = rep.reporterUid.replace(/^uid:/, '');
+              if (!matchesTarget([rep.reporterName, rep.reporterUid, bareUid])) continue;
+              upsertAudit(bareUid || rep.reporterName, {
+                name: rep.reporterName,
+                ageGroup: rep.ageGroup || 'Unknown',
+                historyLines: [
+                  {
+                    kind: rep.severity === 'high' ? 'err' : 'warn',
+                    text: `    [PSD ${rep.severity.toUpperCase()} · ${formatAgo(rep.createdAtMs)}] ${rep.summary}${
+                      rep.userQuery ? ` | Q: "${rep.userQuery.slice(0, 110)}"` : ''
+                    }${rep.aiResponse ? ` | AI: "${rep.aiResponse.slice(0, 110)}"` : ''}`,
+                  },
+                ],
+              });
+            }
+
+            let results = Array.from(mergedMap.values());
+            if (isRandom && results.length > 1) {
+              results = [...results];
+              for (let i = results.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [results[i], results[j]] = [results[j], results[i]];
+              }
+            }
+
+            if (results.length === 0) {
+              appendLines([
+                {
+                  kind: 'warn',
+                  text: effectiveAll
+                    ? 'atom u-: no live telemetry, saved chats, or PSD history found yet.'
+                    : `atom u- check: no history matched user "${targetUser}". Try "atom u- all check" or "atom u- all check/.(random)".`,
+                },
+              ]);
+              break;
+            }
+
+            const displayed = effectiveAll ? results.slice(0, isRandom ? 5 : 10) : results.slice(0, 5);
+            const outLines: Array<Omit<TerminalLine, 'id'>> = [
+              {
+                kind: 'out',
+                text: effectiveAll
+                  ? isRandom
+                    ? `atom u- all check/.(random) — Sampled ${displayed.length} of ${results.length} users (random audit):`
+                    : `atom u- all check — Auditing ${displayed.length} of ${results.length} tracked users:`
+                  : `atom u- check user(${targetUser}) — Found ${results.length} matching user record(s):`,
+              },
+            ];
+
+            for (const entry of displayed) {
+              outLines.push({
+                kind: entry.status === 'SHUT DOWN' ? 'err' : 'out',
+                text: `  @ ${entry.name} (${entry.key}) · Age Group: ${entry.ageGroup} · [${entry.status}]${
+                  entry.statsLine ? ` · ${entry.statsLine}` : ''
+                }`,
+              });
+              if (entry.historyLines.length === 0) {
+                outLines.push({ kind: 'out', text: '    (No recent chat turns recorded yet)' });
+              } else {
+                outLines.push(...entry.historyLines.slice(0, effectiveAll ? 4 : 10));
+              }
+            }
+            appendLines(outLines);
+            break;
+          }
+
+          if (sub === 'branch') {
+            appendLines([
+              { kind: 'out', text: '* admin-console (current)' },
+              { kind: 'out', text: '  chat  |  code  |  games  |  work  |  connect  |  family  |  roasts  |  themes' },
+              { kind: 'out', text: 'Use `atom checkout <section>` to switch branches.' },
+            ]);
+            break;
+          }
+
+          if (sub === 'checkout') {
+            const validSections: AppSection[] = [
+              'chat',
+              'code',
+              'roasts',
+              'games',
+              'work',
+              'connect',
+              'family',
+              'themes',
+            ];
+            const target = (parts[2] || '').toLowerCase() as AppSection;
+            if (!validSections.includes(target)) {
+              appendLines([
+                { kind: 'err', text: `Usage: atom checkout <${validSections.join('|')}>` },
+              ]);
+              break;
+            }
+            onSwitchToRealApp(target);
+            break;
+          }
+
+          if (sub === 'diff') {
+            const latest = await fetchAdminTelemetry(true);
+            const pending = securityReports.filter((r) => r.status === 'pending_review').length;
+            const resolved = securityReports.length - pending;
+            const resting = latest.filter((u) => u.restUntilMs > Date.now()).length;
+            const flagged = latest.filter((u) => u.misuseFlags > 0).length;
+            appendLines([
+              { kind: 'out', text: `diff --atom amberfire/safety` },
+              { kind: pending > 0 ? 'warn' : 'out', text: `- Pending Atomic PSD: ${pending} | + Resolved PSD: ${resolved}` },
+              { kind: flagged > 0 ? 'warn' : 'out', text: `- Flagged Users: ${flagged} | - Cooling Down: ${resting} | + Total Live Nodes: ${latest.length}` },
+              { kind: globalAiPaused.paused ? 'err' : 'out', text: `Gateway Diff: ${globalAiPaused.paused ? '- PAUSED' : '+ RUNNING'}` },
+            ]);
+            break;
+          }
+
+          if (sub === 'show') {
+            const needle = (parts[2] || '').trim().toLowerCase();
+            if (!needle) {
+              appendLines([{ kind: 'err', text: 'Usage: atom show <reportId|userKey|username>' }]);
+              break;
+            }
+            const rep = securityReports.find(
+              (r) =>
+                r.id.toLowerCase().includes(needle) ||
+                r.reporterUid.toLowerCase().includes(needle) ||
+                r.reporterName.toLowerCase().includes(needle)
+            );
+            const latest = await fetchAdminTelemetry(true);
+            const user = latest.find(
+              (u) =>
+                u.userKey.toLowerCase().includes(needle) ||
+                u.userName.toLowerCase().includes(needle)
+            );
+            if (!rep && !user) {
+              appendLines([{ kind: 'warn', text: `No report or user matched "${needle}".` }]);
+              break;
+            }
+            const out: Array<Omit<TerminalLine, 'id'>> = [];
+            if (rep) {
+              out.push({
+                kind: rep.severity === 'high' ? 'err' : 'out',
+                text: `PSD Report ${rep.id} [${rep.status}] · ${rep.reporterName} (${rep.ageGroup || 'Unknown'}) · ${rep.summary}`,
+              });
+              if (rep.userQuery) out.push({ kind: 'out', text: `  User Query: ${rep.userQuery}` });
+              if (rep.aiResponse) out.push({ kind: 'out', text: `  AI Response: ${rep.aiResponse}` });
+            }
+            if (user) {
+              out.push({
+                kind: user.misuseFlags > 0 ? 'warn' : 'out',
+                text: `Live Node ${user.userName} (${user.userKey}) · Age Group: ${user.ageGroup || 'Unknown'} · reqs=${user.requestCount}, flags=${user.misuseFlags}`,
+              });
+              if (user.lastUserQuery) out.push({ kind: 'out', text: `  Last Query: ${user.lastUserQuery}` });
+              if (user.lastAiResponse) out.push({ kind: 'out', text: `  Last AI: ${user.lastAiResponse}` });
+            }
+            appendLines(out);
+            break;
+          }
+
+          if (sub === 'blame') {
+            const latest = await fetchAdminTelemetry(true);
+            const offenders = [...latest]
+              .filter((u) => u.misuseFlags > 0 || u.rateRestHits > 0 || u.suspended)
+              .sort((a, b) => b.misuseFlags - a.misuseFlags || b.rateRestHits - a.rateRestHits);
+            if (offenders.length === 0) {
+              appendLines([{ kind: 'out', text: 'atom blame: clean slate — 0 flagged or rate-limited users right now.' }]);
+            } else {
+              appendLines(
+                offenders.slice(0, 12).map((u) => ({
+                  kind: u.suspended || u.misuseFlags > 0 ? 'err' : 'warn',
+                  text: `${u.userName} (${u.userKey}) · ${u.ageGroup || 'Unknown'} — flags=${u.misuseFlags}, rests=${u.rateRestHits}${u.suspended ? ' [SHUT DOWN]' : ''} · ${u.lastFlagSummary || 'Rate limit hit'}`,
+                }))
+              );
+            }
+            break;
+          }
+
+          if (sub === 'tag') {
+            const filterTag = (parts[2] || 'all').toLowerCase();
+            const list = securityReports.filter((r) => {
+              if (filterTag === 'high') return r.severity === 'high';
+              if (filterTag === 'pending') return r.status === 'pending_review';
+              if (filterTag === 'safe') return r.status === 'reviewed_safe';
+              if (filterTag === 'issue') return r.status === 'confirmed_issue';
+              return true;
+            });
+            if (list.length === 0) {
+              appendLines([{ kind: 'out', text: `atom tag (${filterTag}): 0 matching PSD reports.` }]);
+            } else {
+              appendLines(
+                list.slice(0, 12).map((r) => ({
+                  kind: r.severity === 'high' ? 'err' : 'out',
+                  text: `[tag:${r.severity}/${r.status}] ${r.id} · ${r.reporterName} (${r.ageGroup || 'Unknown'}) · ${r.summary}`,
+                }))
+              );
+            }
+            break;
+          }
+
+          if (sub === 'commit') {
+            const note = atomRest.replace(/^-m\s+/i, '').replace(/^["']|["']$/g, '').trim();
+            if (!note) {
+              appendLines([{ kind: 'err', text: 'Usage: atom commit -m "<audit message>"' }]);
+              break;
+            }
+            await sendAdminChatMessage(`[ATOM COMMIT] ${note}`, 'action', adminName);
+            appendLines([{ kind: 'out', text: `[main ${Date.now().toString(16).slice(-6)}] ${note}` }]);
+            break;
+          }
+
+          if (sub === 'stash') {
+            if (!atomRest) {
+              appendLines([
+                {
+                  kind: 'out',
+                  text: adminNotes.trim()
+                    ? `Focus Pad Stash: ${adminNotes.trim()}`
+                    : 'Focus Pad Stash is empty. Run `atom stash <note>` to save one.',
+                },
+              ]);
+            } else {
+              setAdminNotes((prev) => (prev.trim() ? `${prev.trim()}\n[atom stash] ${atomRest}` : `[atom stash] ${atomRest}`));
+              appendLines([{ kind: 'out', text: `Saved note to Admin Focus Pad stash.` }]);
+            }
+            break;
+          }
+
+          if (sub === 'reset') {
+            const targetKey = (parts[2] || '').trim();
+            if (!targetKey) {
+              appendLines([{ kind: 'err', text: 'Usage: atom reset <userKey>' }]);
+              break;
+            }
+            await handleRestoreUser(targetKey);
+            await handleSetUserBreak(targetKey, 0);
+            appendLines([{ kind: 'out', text: `Reset complete: restored ${targetKey} & cleared AI breaks.` }]);
+            break;
+          }
+
+          if (sub === 'clean') {
+            await adminPost('/api/admin/reset-telemetry', {});
+            appendLines([{ kind: 'out', text: 'Cleaned server AI telemetry and cooldown counters.' }]);
+            break;
+          }
+
+          appendLines([
+            { kind: 'err', text: `Unknown atom subcommand "${sub}". Type \`atom help\` for available commands.` },
+          ]);
+          break;
+        }
 
         case 'clear':
           setTerminalLines([]);
@@ -373,7 +1273,9 @@ export function AdminConsole({
             appendLines(
               filtered.slice(0, 12).map((r) => ({
                 kind: r.severity === 'high' ? 'err' : 'out',
-                text: `[${r.severity.toUpperCase()}] ${r.id} · ${r.reporterName} (${r.reporterUid}) · ${r.status} · ${r.summary}`,
+                text: `[${r.severity.toUpperCase()}] ${r.id} · ${r.reporterName} (${r.ageGroup || 'Unknown'}) · ${r.status} · ${r.summary}${
+                  r.userQuery ? ` | Query: ${r.userQuery.slice(0, 120)}` : ''
+                }${r.aiResponse ? ` | AI: ${r.aiResponse.slice(0, 120)}` : ''}`,
               }))
             );
           }
@@ -466,6 +1368,56 @@ export function AdminConsole({
           await adminPost('/api/admin/reset-telemetry', {});
           appendLines([{ kind: 'out', text: 'Server AI telemetry and cooldown counters reset.' }]);
           break;
+
+        case 'shifts':
+          setActiveTab('shifts');
+          if (adminShifts.length === 0) {
+            appendLines([{ kind: 'out', text: 'No monitor shifts scheduled yet. Opened Focus Pad & Monitor Shifts tab.' }]);
+          } else {
+            appendLines(
+              adminShifts.slice(0, 10).map((s) => ({
+                kind: s.status === 'active' ? 'warn' : 'out',
+                text: `[${s.status.toUpperCase()}] ${s.assignedEmail} · ${FOCUS_AREA_LABELS[s.focusArea]} · ${s.shiftDate} ${s.startTime}-${s.endTime} (${s.durationMinutes}m)`,
+              }))
+            );
+          }
+          break;
+
+        case 'clockin': {
+          const validAreas: AdminShiftFocusArea[] = [
+            'atomic_psd',
+            'ai_telemetry',
+            'leaderboard',
+            'full_watch',
+            'general',
+          ];
+          const chosenArea = validAreas.includes(arg1 as AdminShiftFocusArea)
+            ? (arg1 as AdminShiftFocusArea)
+            : 'atomic_psd';
+          const mins = Math.max(15, Math.min(480, Number(parts[2]) || 60));
+          const now = new Date();
+          const end = new Date(now.getTime() + mins * 60_000);
+          const pad2 = (n: number) => String(n).padStart(2, '0');
+          await createAdminShift({
+            assignedEmail: adminEmail,
+            adminName,
+            focusArea: chosenArea,
+            shiftDate: now.toISOString().slice(0, 10),
+            startTime: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`,
+            endTime: `${pad2(end.getHours())}:${pad2(end.getMinutes())}`,
+            durationMinutes: mins,
+            status: 'active',
+            notes: 'Clocked in via Admin CLI',
+          });
+          setActiveTab('shifts');
+          appendLines([
+            {
+              kind: 'out',
+              text: `Clocked in (${FOCUS_AREA_LABELS[chosenArea]}, ${mins}m). Visible to all verified admins.`,
+            },
+          ]);
+          break;
+        }
 
         case 'app':
           onSwitchToRealApp('chat');
@@ -658,7 +1610,7 @@ export function AdminConsole({
             {serverStats.totalAiRequests.toLocaleString()}
           </div>
           <div className={`text-[11px] ${theme.textSecondary} mt-1 font-mono tabular-nums`}>
-            Uptime {Math.floor(serverStats.uptimeSec / 60)}m {serverStats.uptimeSec % 60}s
+            Uptime {Math.floor(serverStats.uptimeSec / 60)}m {serverStats.uptimeSec % 60}s · BW {formatBytes(serverStats.totalBytesIn + serverStats.totalBytesOut)}
           </div>
         </div>
 
@@ -715,6 +1667,7 @@ export function AdminConsole({
             [
               { id: 'commands', label: 'Commands & AI Telemetry', icon: Terminal },
               { id: 'psd', label: `Atomic PSD Monitor (${pendingPsdCount})`, icon: ShieldAlert },
+              { id: 'shifts', label: `Focus Pad & Shifts (${adminShifts.filter((s) => s.status === 'active').length} live)`, icon: CalendarClock },
               { id: 'chat', label: `Admin Team Chat (${adminChatMessages.length})`, icon: MessageSquare },
               { id: 'leaderboard', label: `Leaderboard Audit (${leaderboard.length})`, icon: Trophy },
             ] as const
@@ -764,14 +1717,14 @@ export function AdminConsole({
                 <Terminal className="w-4 h-4" />
                 <span>AMBERFIRE ADMIN CLI</span>
               </div>
-              <span className="font-mono text-[11px] text-slate-400">Type /help · ↑/↓ History</span>
+              <span className="font-mono text-[11px] text-slate-400">Type atom help, web help, or /help · ↑/↓ History</span>
             </div>
 
             <div className="p-4 h-80 overflow-y-auto font-mono text-xs space-y-1.5">
               {terminalLines.map((line) => (
                 <div
                   key={line.id}
-                  className={
+                  className={`whitespace-pre-wrap break-words ${
                     line.kind === 'cmd'
                       ? 'text-amber-400 font-bold'
                       : line.kind === 'err'
@@ -779,7 +1732,7 @@ export function AdminConsole({
                       : line.kind === 'warn'
                       ? 'text-yellow-300'
                       : 'text-slate-200'
-                  }
+                  }`}
                 >
                   {line.text}
                 </div>
@@ -797,7 +1750,7 @@ export function AdminConsole({
                 value={cmdInput}
                 onChange={(e) => setCmdInput(e.target.value)}
                 onKeyDown={handleTerminalKeyDown}
-                placeholder="/status, /users, /psd pending, /shutdown <userKey>, /globalpause on..."
+                placeholder="web band/width, web u- atom -1, atom u- check user(name), atom u- all check/.(random)..."
                 className="flex-1 bg-transparent font-mono text-xs text-white focus:outline-none placeholder:text-slate-500"
               />
               <button
@@ -815,12 +1768,14 @@ export function AdminConsole({
               <h3 className="text-sm font-bold font-display">Quick Command Deck</h3>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 {[
-                  { label: '/status', desc: 'System & demand check' },
-                  { label: '/users', desc: 'Active AI traffic' },
-                  { label: '/psd pending', desc: 'Pending PSD flags' },
-                  { label: '/psd high', desc: 'High-severity alerts' },
-                  { label: '/leaderboard', desc: 'Top 10 game ranks' },
-                  { label: '/resettelemetry', desc: 'Reset counters' },
+                  { label: 'atom status', desc: 'Shows uptime, AI status & PSD counts' },
+                  { label: 'atom log', desc: 'Lists recent AI & PSD commit feed' },
+                  { label: 'atom u- all check', desc: 'Audits recent history for all users' },
+                  { label: 'atom u- all check/.(random)', desc: 'Samples a random user history audit' },
+                  { label: 'web band/width', desc: 'Shows server & user web bandwidth' },
+                  { label: 'web u- atom -1', desc: 'Checks latest 1 (-1) user bandwidth' },
+                  { label: 'atom blame', desc: 'Ranks top flagged & cooling users' },
+                  { label: 'atom help', desc: 'Explains every command underneath' },
                 ].map((q) => (
                   <button
                     key={q.label}
@@ -828,8 +1783,8 @@ export function AdminConsole({
                     onClick={() => void runCliCommand(q.label)}
                     className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-left hover:opacity-90`}
                   >
-                    <div className={`font-mono font-bold ${theme.accentText}`}>{q.label}</div>
-                    <div className={`text-[11px] ${theme.textSecondary}`}>{q.desc}</div>
+                    <div className={`font-mono font-bold ${theme.accentText} truncate`}>{q.label}</div>
+                    <div className={`text-[11px] ${theme.textSecondary} mt-0.5 leading-snug`}>{q.desc}</div>
                   </button>
                 ))}
               </div>
@@ -910,11 +1865,11 @@ export function AdminConsole({
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className={`border-b ${theme.border} ${theme.textSecondary} text-[11px] uppercase`}>
-                      <th className="py-2 pr-3">User / Key</th>
+                      <th className="py-2 pr-3">User / Age Group</th>
                       <th className="py-2 pr-3 text-right">Requests</th>
                       <th className="py-2 pr-3 text-right">Rate Cooldowns</th>
                       <th className="py-2 pr-3 text-right">Misuse Flags</th>
-                      <th className="py-2 pr-3">Last Route / Signal</th>
+                      <th className="py-2 pr-3">Last Query & AI Response</th>
                       <th className="py-2 pr-3">Status</th>
                       <th className="py-2 text-right">Controls</th>
                     </tr>
@@ -923,10 +1878,25 @@ export function AdminConsole({
                     {filteredTelemetry.map((u) => {
                       const inRest = u.restUntilMs > Date.now();
                       return (
-                        <tr key={u.userKey}>
+                        <tr key={u.userKey} className="align-top">
                           <td className="py-2.5 pr-3">
-                            <div className="font-semibold">{u.userName}</div>
+                            <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                              <span>{u.userName}</span>
+                              <span className={`px-1.5 py-0.5 rounded border ${theme.border} ${theme.bgSubtle} text-[10px] font-mono`}>
+                                {u.ageGroup || (u.isGuest ? 'Guest (18+)' : 'Unknown')}
+                              </span>
+                            </div>
                             <div className={`text-[11px] font-mono ${theme.textSecondary}`}>{u.userKey}</div>
+                            {(u.bytesIn || u.bytesOut) ? (
+                              <div className={`text-[10px] font-mono ${theme.textSecondary} tabular-nums`}>
+                                BW: {formatBytes((u.bytesIn || 0) + (u.bytesOut || 0))} ({u.lastDurationMs || 0}ms)
+                              </div>
+                            ) : null}
+                            {u.isGuest && (
+                              <div className="text-[10px] font-mono text-amber-500 tabular-nums">
+                                Guest Quota: {u.dailyUsed ?? 0}/{u.dailyLimit ?? 50} today
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{u.requestCount}</td>
                           <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-amber-500">
@@ -935,10 +1905,22 @@ export function AdminConsole({
                           <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-red-500 font-bold">
                             {u.misuseFlags}
                           </td>
-                          <td className="py-2.5 pr-3">
+                          <td className="py-2.5 pr-3 max-w-md space-y-1">
                             <div className="font-mono text-[11px]">{u.lastRoute} · {formatAgo(u.lastSeenMs)}</div>
                             {u.lastFlagSummary && (
                               <div className="text-[11px] text-amber-500">{u.lastFlagSummary}</div>
+                            )}
+                            {u.lastUserQuery && (
+                              <div className={`p-1.5 rounded border ${theme.border} ${theme.bgSubtle} text-[11px]`}>
+                                <span className={`font-semibold ${theme.textSecondary}`}>Query: </span>
+                                <span className="break-words">{u.lastUserQuery}</span>
+                              </div>
+                            )}
+                            {u.lastAiResponse && (
+                              <div className={`p-1.5 rounded border ${theme.border} ${theme.bgSubtle} text-[11px]`}>
+                                <span className={`font-semibold ${theme.textSecondary}`}>AI: </span>
+                                <span className="break-words">{u.lastAiResponse}</span>
+                              </div>
                             )}
                           </td>
                           <td className="py-2.5 pr-3 font-mono text-[11px]">
@@ -1059,6 +2041,9 @@ export function AdminConsole({
                           {rep.severity}
                         </span>
                         <span className="font-bold">{rep.reporterName}</span>
+                        <span className={`px-2 py-0.5 rounded border ${theme.border} ${theme.bgSurface} font-mono text-[10px] font-semibold`}>
+                          Age Group: {rep.ageGroup || 'Unknown'}
+                        </span>
                         <span className={`font-mono text-[11px] ${theme.textSecondary}`}>
                           {rep.reporterUid}
                         </span>
@@ -1069,6 +2054,26 @@ export function AdminConsole({
                     </div>
 
                     <p className="text-xs leading-relaxed">{rep.summary}</p>
+                    {(rep.userQuery || rep.aiResponse) && (
+                      <div className="grid grid-cols-1 gap-2">
+                        {rep.userQuery && (
+                          <div className={`p-2.5 rounded border ${theme.border} ${theme.bgSurface} text-[11px] space-y-0.5`}>
+                            <div className={`text-[10px] font-bold uppercase tracking-wider ${theme.textSecondary}`}>
+                              User Query
+                            </div>
+                            <div className="break-words whitespace-pre-wrap">{rep.userQuery}</div>
+                          </div>
+                        )}
+                        {rep.aiResponse && (
+                          <div className={`p-2.5 rounded border ${theme.border} ${theme.bgSurface} text-[11px] space-y-0.5`}>
+                            <div className={`text-[10px] font-bold uppercase tracking-wider ${theme.textSecondary}`}>
+                              AI Response
+                            </div>
+                            <div className="break-words whitespace-pre-wrap">{rep.aiResponse}</div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {rep.evidence && (
                       <div className={`p-2 rounded border ${theme.border} ${theme.bgSurface} font-mono text-[11px] break-all`}>
                         {rep.evidence}
@@ -1162,6 +2167,415 @@ export function AdminConsole({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2.5: ADMIN FOCUS PAD, TIMER & SHARED MONITOR SHIFTS */}
+      {activeTab === 'shifts' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Focus & Shift Timer */}
+            <div className={`lg:col-span-5 rounded-xl border ${theme.border} ${theme.bgSurface} p-5 flex flex-col justify-between gap-4`}>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold font-display flex items-center gap-1.5">
+                    <Clock className={`w-4 h-4 ${theme.accentText}`} />
+                    Admin Focus &amp; Shift Timer
+                  </h3>
+                  <span className={`text-xs font-mono tabular-nums ${theme.textSecondary}`}>
+                    {completedSprints} completed
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([15, 25, 45, 60] as const).map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => {
+                        setShiftTimerRunning(false);
+                        setShiftTimerCompleted(false);
+                        setShiftPresetMins(mins);
+                        setShiftSecondsLeft(mins * 60);
+                      }}
+                      className={`py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+                        shiftPresetMins === mins
+                          ? `${theme.accentBg} text-white border-transparent`
+                          : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="py-4 text-center space-y-1.5">
+                <div className="text-5xl font-extrabold font-mono tabular-nums tracking-tight">
+                  {formatShiftClock(shiftSecondsLeft)}
+                </div>
+                <p className={`text-xs ${theme.textSecondary}`}>
+                  {shiftTimerCompleted
+                    ? 'Focus shift block complete — log your sprint or update shift notes.'
+                    : shiftTimerRunning
+                    ? 'Active monitor watch in progress.'
+                    : 'Choose a sprint block for monitor duty or deep triage.'}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShiftTimerCompleted(false);
+                      if (shiftSecondsLeft === 0) {
+                        setShiftSecondsLeft(shiftPresetMins * 60);
+                      }
+                      setShiftTimerRunning((r) => !r);
+                    }}
+                    className={`flex-1 py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5`}
+                  >
+                    {shiftTimerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>{shiftTimerRunning ? 'Pause Timer' : 'Start Timer'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShiftTimerRunning(false);
+                      setShiftTimerCompleted(false);
+                      setShiftSecondsLeft(shiftPresetMins * 60);
+                    }}
+                    aria-label="Reset shift timer"
+                    className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`}
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    const end = new Date(now.getTime() + shiftPresetMins * 60_000);
+                    const pad2 = (n: number) => String(n).padStart(2, '0');
+                    void createAdminShift({
+                      assignedEmail: adminEmail,
+                      adminName,
+                      focusArea: shiftFocusArea,
+                      shiftDate: now.toISOString().slice(0, 10),
+                      startTime: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`,
+                      endTime: `${pad2(end.getHours())}:${pad2(end.getMinutes())}`,
+                      durationMinutes: shiftPresetMins,
+                      status: shiftTimerCompleted ? 'completed' : 'active',
+                      notes: adminNotes.trim().slice(0, 500) || `Started ${shiftPresetMins}m monitor sprint.`,
+                    })
+                      .then(() => {
+                        setStatusMessage(
+                          shiftTimerCompleted
+                            ? `Logged ${shiftPresetMins}m completed shift to Monitor Shifts.`
+                            : `Clocked in active ${shiftPresetMins}m shift.`
+                        );
+                      })
+                      .catch((err) => {
+                        setStatusMessage(err instanceof Error ? err.message : 'Could not log shift.');
+                      });
+                  }}
+                  className={`w-full py-2 px-3 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs font-semibold hover:opacity-90`}
+                >
+                  {shiftTimerCompleted
+                    ? `Log Completed ${shiftPresetMins}m Sprint to Shifts`
+                    : `Clock In Live ${shiftPresetMins}m Monitor Shift`}
+                </button>
+              </div>
+            </div>
+
+            {/* Admin Focus Scratchpad */}
+            <div className={`lg:col-span-7 rounded-xl border ${theme.border} ${theme.bgSurface} p-5 flex flex-col gap-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold font-display">Admin Focus Scratchpad &amp; Shift Handoff</h3>
+                  <p className={`text-xs ${theme.textSecondary}`}>
+                    Draft shift observations, flagged accounts, or handoff notes for incoming monitors.
+                  </p>
+                </div>
+                {adminNotes.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminNotes('')}
+                    className="text-xs font-medium text-red-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <textarea
+                rows={7}
+                value={adminNotes}
+                onChange={(e) => setAdminNotes(e.target.value)}
+                placeholder="Track active incidents, guest spike notes, or shift handoff tasks..."
+                className={`w-full flex-1 px-3.5 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} resize-y min-h-[160px]`}
+              />
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={!adminNotes.trim()}
+                  onClick={() =>
+                    downloadMarkdownAsPdf({
+                      title: `Amberfire Admin Shift Notes (${APP_VERSION})`,
+                      content: adminNotes,
+                    })
+                  }
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} disabled:opacity-45 inline-flex items-center gap-1.5`}
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Export Shift PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={!adminNotes.trim()}
+                  onClick={() => {
+                    const msg = adminNotes.trim();
+                    if (!msg) return;
+                    void sendAdminChatMessage(`[SHIFT HANDOFF]\n${msg}`, 'action', adminName)
+                      .then(() => {
+                        setStatusMessage('Posted shift handoff notes to Admin Team Chat.');
+                        setActiveTab('chat');
+                      })
+                      .catch((err) => {
+                        setStatusMessage(err instanceof Error ? err.message : 'Could not post handoff.');
+                      });
+                  }}
+                  className={`px-4 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} ${theme.accentHover} text-white disabled:opacity-45 inline-flex items-center gap-1.5`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Post Handoff to Admin Chat
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Shared Monitor Work Times & Shifts Board */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (savingShift) return;
+                setSavingShift(true);
+                void createAdminShift({
+                  assignedEmail: shiftAssignedEmail,
+                  adminName,
+                  focusArea: shiftFocusArea,
+                  shiftDate,
+                  startTime: shiftStartTime,
+                  endTime: shiftEndTime,
+                  durationMinutes: shiftDurationMins,
+                  status: 'scheduled',
+                  notes: shiftNotes,
+                })
+                  .then(() => {
+                    setShiftNotes('');
+                    setStatusMessage(`Scheduled monitor shift for ${shiftAssignedEmail}.`);
+                  })
+                  .catch((err) => {
+                    setStatusMessage(err instanceof Error ? err.message : 'Could not schedule shift.');
+                  })
+                  .finally(() => setSavingShift(false));
+              }}
+              className={`lg:col-span-4 rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-3`}
+            >
+              <h3 className="text-sm font-bold font-display flex items-center gap-1.5">
+                <Plus className={`w-4 h-4 ${theme.accentText}`} />
+                Schedule Monitor Shift
+              </h3>
+
+              <label className="block space-y-1 text-xs">
+                <span className={`font-semibold ${theme.textSecondary}`}>Assigned Monitor</span>
+                <select
+                  value={shiftAssignedEmail}
+                  onChange={(e) => setShiftAssignedEmail(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} font-mono`}
+                >
+                  {ATOMIC_PSD_ADMIN_EMAILS.map((email) => (
+                    <option key={email} value={email}>
+                      {email}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className={`font-semibold ${theme.textSecondary}`}>Focus Area</span>
+                <select
+                  value={shiftFocusArea}
+                  onChange={(e) => setShiftFocusArea(e.target.value as AdminShiftFocusArea)}
+                  className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle}`}
+                >
+                  {(Object.keys(FOCUS_AREA_LABELS) as AdminShiftFocusArea[]).map((area) => (
+                    <option key={area} value={area}>
+                      {FOCUS_AREA_LABELS[area]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1 text-xs">
+                  <span className={`font-semibold ${theme.textSecondary}`}>Date</span>
+                  <input
+                    type="date"
+                    value={shiftDate}
+                    onChange={(e) => setShiftDate(e.target.value)}
+                    className={`w-full px-2.5 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} font-mono`}
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className={`font-semibold ${theme.textSecondary}`}>Duration (mins)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={720}
+                    value={shiftDurationMins}
+                    onChange={(e) => setShiftDurationMins(Number(e.target.value) || 60)}
+                    className={`w-full px-2.5 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} font-mono tabular-nums`}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1 text-xs">
+                  <span className={`font-semibold ${theme.textSecondary}`}>Start Time</span>
+                  <input
+                    type="time"
+                    value={shiftStartTime}
+                    onChange={(e) => setShiftStartTime(e.target.value)}
+                    className={`w-full px-2.5 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} font-mono`}
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className={`font-semibold ${theme.textSecondary}`}>End Time</span>
+                  <input
+                    type="time"
+                    value={shiftEndTime}
+                    onChange={(e) => setShiftEndTime(e.target.value)}
+                    className={`w-full px-2.5 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} font-mono`}
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1 text-xs">
+                <span className={`font-semibold ${theme.textSecondary}`}>Shift Notes</span>
+                <input
+                  type="text"
+                  maxLength={600}
+                  value={shiftNotes}
+                  onChange={(e) => setShiftNotes(e.target.value)}
+                  placeholder="Optional focus coverage note..."
+                  className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle}`}
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingShift}
+                className={`w-full py-2 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} text-white text-xs font-semibold disabled:opacity-50`}
+              >
+                {savingShift ? 'Saving Shift...' : 'Publish Shared Shift'}
+              </button>
+            </form>
+
+            <div className={`lg:col-span-8 rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold font-display">
+                    Shared Monitor Work Times &amp; Live Shifts ({adminShifts.length})
+                  </h3>
+                  <p className={`text-xs ${theme.textSecondary}`}>
+                    Synced in real time across all 3 verified Amberfire Admin monitors.
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-emerald-500 tabular-nums">
+                  {adminShifts.filter((s) => s.status === 'active').length} live on duty
+                </span>
+              </div>
+
+              {adminShifts.length === 0 ? (
+                <p className={`text-xs py-8 text-center ${theme.textSecondary}`}>
+                  No monitor shifts scheduled yet. Clock in with the timer or schedule a shift on the left.
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                  {adminShifts.map((shift) => (
+                    <div
+                      key={shift.id}
+                      className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        shift.status === 'active'
+                          ? 'border-emerald-500/50 bg-emerald-500/5'
+                          : shift.status === 'scheduled'
+                          ? `${theme.border} ${theme.bgSubtle}`
+                          : `${theme.border} opacity-75`
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`font-mono font-bold uppercase text-[10px] ${
+                              shift.status === 'active'
+                                ? 'text-emerald-500'
+                                : shift.status === 'scheduled'
+                                ? theme.accentText
+                                : theme.textSecondary
+                            }`}
+                          >
+                            {shift.status === 'active' ? 'ON DUTY' : shift.status}
+                          </span>
+                          <span className="font-mono font-semibold truncate">{shift.assignedEmail}</span>
+                          <span className={theme.textSecondary}>·</span>
+                          <span className="font-semibold">{FOCUS_AREA_LABELS[shift.focusArea]}</span>
+                        </div>
+                        <div className={`font-mono text-[11px] ${theme.textSecondary} tabular-nums`}>
+                          {shift.shiftDate} · {shift.startTime}–{shift.endTime} ({shift.durationMinutes}m)
+                        </div>
+                        {shift.notes && <p className="text-xs break-words">{shift.notes}</p>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {shift.status === 'scheduled' && (
+                          <button
+                            type="button"
+                            onClick={() => void updateAdminShiftStatus(shift.id, 'active')}
+                            className="px-2.5 py-1.5 rounded bg-emerald-600 text-white text-[11px] font-semibold"
+                          >
+                            Clock In
+                          </button>
+                        )}
+                        {shift.status !== 'completed' && (
+                          <button
+                            type="button"
+                            onClick={() => void updateAdminShiftStatus(shift.id, 'completed')}
+                            className={`px-2.5 py-1.5 rounded border ${theme.border} ${theme.bgSurface} text-[11px] font-semibold`}
+                          >
+                            Complete
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void deleteAdminShift(shift.id)}
+                          aria-label="Delete shift"
+                          className="p-1.5 rounded border border-red-500/30 text-red-500 hover:bg-red-500/10"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

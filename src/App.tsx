@@ -44,6 +44,7 @@ import {
   reviewAtomicPsdReportAdmin,
   subscribeSecurityReportsAdmin,
   subscribeAdminChat,
+  subscribeAdminShifts,
   subscribeSuspendedUsersAdmin,
   subscribeMySuspension,
   subscribeLeaderboard,
@@ -59,6 +60,7 @@ import { LANGUAGE_OPTIONS, getLanguageOption, getTranslations } from './i18n';
 import {
   AccountMode,
   AdminChatMessage,
+  AdminShiftRecord,
   AppLanguage,
   AppSection,
   AppSettings,
@@ -93,10 +95,12 @@ import {
   saveLocalAppActions,
   saveLocalConnectedApps,
 } from './atafApps';
-import { AtafBrandMark, MascotAvatar, VenexThunderboltLogo } from './components/Branding';
+import { AtafBrandMark, AtafChannelLogo, MascotAvatar, VenexThunderboltLogo } from './components/Branding';
 import { ChatPanel } from './components/ChatPanel';
 import { AuthModal } from './components/AuthModal';
 import type { SettingsTab } from './components/SettingsModal';
+import type { PhaseOneTab } from './components/PhaseOneHub';
+import { APP_RELEASE_LABEL } from './release';
 
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -130,6 +134,9 @@ const CommandPalette = React.lazy(() =>
 );
 const AdminConsole = React.lazy(() =>
   import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
+);
+const PhaseOneHub = React.lazy(() =>
+  import('./components/PhaseOneHub').then((m) => ({ default: m.PhaseOneHub }))
 );
 
 const LOCAL_PROFILE_KEY = 'vexel_ai_profile_v1';
@@ -201,6 +208,8 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings(storageKey));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('ai');
+  const [phaseHubOpen, setPhaseHubOpen] = useState(false);
+  const [phaseHubTab, setPhaseHubTab] = useState<PhaseOneTab>('updates');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [clearChatsNonce, setClearChatsNonce] = useState(0);
   const [clearCodeNonce, setClearCodeNonce] = useState(0);
@@ -224,6 +233,11 @@ export default function App() {
     },
     [isSignedIn]
   );
+
+  const openPhaseHub = useCallback((tab: PhaseOneTab = 'updates') => {
+    setPhaseHubTab(tab);
+    setPhaseHubOpen(true);
+  }, []);
 
   useEffect(() => {
     if (!isSignedIn && settingsOpen) {
@@ -303,6 +317,7 @@ export default function App() {
     loadLocalAtomicPsdReports(storageKey)
   );
   const [adminChatMessages, setAdminChatMessages] = useState<AdminChatMessage[]>([]);
+  const [adminShifts, setAdminShifts] = useState<AdminShiftRecord[]>([]);
   const [suspendedUsers, setSuspendedUsers] = useState<SuspendedUserRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [mySuspension, setMySuspension] = useState<SuspendedUserRecord | null>(null);
@@ -372,6 +387,14 @@ export default function App() {
     () => getThemeById(activeState.themeId),
     [activeState.themeId]
   );
+
+  const activeAgeGroup = useMemo(() => {
+    if (!isSignedIn) return 'Guest (18+)';
+    if (activeState.age < 13) return `Child (Under 13 · Age ${activeState.age})`;
+    if (activeState.age < 18) return `Teen (13-17 · Age ${activeState.age})`;
+    if (activeState.mode === 'work') return `Adult (Work 18+ · Age ${activeState.age})`;
+    return `Adult (18+ · Age ${activeState.age})`;
+  }, [isSignedIn, activeState.age, activeState.mode]);
 
   const langOpt = useMemo(() => getLanguageOption(language), [language]);
   const t = useMemo(() => getTranslations(language), [language]);
@@ -740,6 +763,7 @@ export default function App() {
         })
       );
       unsubs.push(subscribeAdminChat(setAdminChatMessages));
+      unsubs.push(subscribeAdminShifts(setAdminShifts));
       unsubs.push(subscribeSuspendedUsersAdmin(setSuspendedUsers));
     }
 
@@ -778,6 +802,9 @@ export default function App() {
       severity: AtomicPsdSeverity;
       summary: string;
       evidence?: string;
+      ageGroup?: string;
+      userQuery?: string;
+      aiResponse?: string;
       manual?: boolean;
     }): Promise<void> => {
       if (!input.manual) {
@@ -794,6 +821,9 @@ export default function App() {
         severity: input.severity,
         summary: input.summary,
         evidence: input.evidence,
+        ageGroup: input.ageGroup || activeAgeGroup,
+        userQuery: input.userQuery || '',
+        aiResponse: input.aiResponse || '',
       });
       setSecurityReports((prev) => {
         const next = [saved, ...prev.filter((r) => r.id !== saved.id)].slice(0, 30);
@@ -801,7 +831,7 @@ export default function App() {
         return next;
       });
     },
-    [firebaseUser, storageKey, isSignedIn, activeState.name, t.app.guest]
+    [firebaseUser, storageKey, isSignedIn, activeState.name, t.app.guest, activeAgeGroup]
   );
 
   const handleRefreshSecurityReports = useCallback(async () => {
@@ -1213,6 +1243,7 @@ export default function App() {
     { id: 'roasts', label: t.nav.roasts },
     { id: 'games', label: t.nav.games },
     ...(!hideWorkNav ? [{ id: 'work' as AppSection, label: t.nav.work }] : []),
+    { id: 'themes', label: t.nav.themes },
     { id: 'connect', label: t.nav.connect },
     { id: 'family', label: t.nav.family },
     ...(isAdminUser ? [{ id: 'admin' as AppSection, label: t.nav.admin }] : []),
@@ -1231,9 +1262,12 @@ export default function App() {
   const showEntrySignIn = !firebaseUser && !welcomeDismissed;
 
   return (
-    <div className={`min-h-screen flex flex-col transition-colors duration-200 ${activeTheme.bgPage} ${activeTheme.textPrimary}`}>
+    <div
+      data-ataf-theme={activeTheme.id}
+      className={`min-h-screen flex flex-col transition-colors duration-200 ${activeTheme.bgPage} ${activeTheme.textPrimary}`}
+    >
       {/* Strict 3-Zone Top Navigation Bar */}
-      <header className={`border-b ${activeTheme.border} ${activeTheme.bgSurface} sticky top-0 z-30`}>
+      <header className={`border-b ${activeTheme.border} ${activeTheme.bgSurface} backdrop-blur-md sticky top-0 z-30 ataf-fire-header`}>
         <div className="max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
@@ -1462,7 +1496,7 @@ export default function App() {
         )}
 
         {/* Workspace Toolbar: Active Profile, Mode Switcher, 2-Account Switcher, Theme Drawer */}
-        <section className={`rounded-xl border ${activeTheme.border} ${activeTheme.bgSurface} p-4 flex flex-wrap items-center justify-between gap-4`}>
+        <section className={`rounded-xl border ${activeTheme.border} ${activeTheme.bgSurface} ataf-fire-panel p-4 flex flex-wrap items-center justify-between gap-4`}>
           <div className="flex items-center gap-3 min-w-0">
             <MascotAvatar theme={activeTheme} sizeClass="w-11 h-11" />
             <div className="min-w-0">
@@ -1570,6 +1604,7 @@ export default function App() {
             mode={activeState.mode}
             theme={activeTheme}
             userName={isSignedIn ? activeState.name : t.app.guest}
+            ageGroup={activeAgeGroup}
             language={language}
             storageKey={storageKey}
             cloudUid={firebaseUser?.emailVerified ? firebaseUser.uid : null}
@@ -1582,6 +1617,8 @@ export default function App() {
             onOpenConnectHub={() => setSection('connect')}
             onUpdateSettings={handleUpdateSettings}
             onOpenSettings={openSettings}
+            onOpenPhaseHub={openPhaseHub}
+            onOpenAuth={() => setAuthModalOpen(true)}
             clearChatsNonce={clearChatsNonce}
             onLogActivityMinutes={handleLogMinutes}
             onLogAtomicPsdSignal={handleLogAtomicPsdSignal}
@@ -1698,6 +1735,7 @@ export default function App() {
               apps={connectedApps}
               actions={appActions}
               isCloudSynced={Boolean(firebaseUser?.emailVerified)}
+              defaultHandle={activeState.name}
               onSaveApp={handleSaveAtafApp}
               onDeleteApp={handleDeleteAtafApp}
               onRunPrompt={handleRunAtafPrompt}
@@ -1712,8 +1750,10 @@ export default function App() {
               adminName={activeState.name}
               securityReports={securityReports}
               adminChatMessages={adminChatMessages}
+              adminShifts={adminShifts}
               suspendedUsers={suspendedUsers}
               leaderboard={leaderboard}
+              completionDing={settings.completionDing}
               onReviewReport={handleReviewSecurityReport}
               onSwitchToRealApp={(sec) => setSection(sec || 'chat')}
             />
@@ -1743,11 +1783,28 @@ export default function App() {
               <span className="font-semibold">Amberfire</span>
               <span className={activeTheme.textSecondary}>{t.app.by}</span>
               <AtafBrandMark size="md" />
+              <a
+                href="https://www.youtube.com/@ACAFAtomic1"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="ATAF (@ACAFAtomic1)"
+                className="inline-flex items-center hover:opacity-90 transition-opacity"
+              >
+                <AtafChannelLogo className="w-6 h-6" />
+              </a>
               <span className={activeTheme.textSecondary}>{t.app.atafFullName}</span>
               <span className={activeTheme.textSecondary} aria-hidden="true">·</span>
               <span className={`font-medium ${activeTheme.textSecondary}`}>
                 {t.app.copyright}
               </span>
+              <span className={activeTheme.textSecondary} aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => openPhaseHub('updates')}
+                className={`font-mono font-semibold ${activeTheme.accentText} hover:underline`}
+              >
+                {APP_RELEASE_LABEL}
+              </button>
             </div>
             <div className={`flex items-center gap-3 ${activeTheme.textSecondary}`}>
               <span>{t.app.kidSafeThemes}</span>
@@ -1857,8 +1914,22 @@ export default function App() {
             onOpenThemes={() => setSection('themes')}
             onNavigateSection={(sec) => setSection(sec)}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenPhaseHub={() => openPhaseHub('updates')}
             onClearSavedChats={handleClearSavedChats}
             onClearCodeHistory={handleClearCodeHistory}
+          />
+        )}
+
+        {phaseHubOpen && (
+          <PhaseOneHub
+            isOpen={phaseHubOpen}
+            initialTab={phaseHubTab}
+            onClose={() => setPhaseHubOpen(false)}
+            theme={activeTheme}
+            isSignedIn={isSignedIn}
+            isAdmin={isAdminUser}
+            onNavigateSection={(sec) => setSection(sec)}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
@@ -1879,6 +1950,7 @@ export default function App() {
             }}
             onSelectThinkMode={(tm) => handleUpdateSettings({ ...settings, defaultThinkMode: tm })}
             onOpenSettings={openSettings}
+            onOpenPhaseHub={openPhaseHub}
           />
         )}
       </React.Suspense>

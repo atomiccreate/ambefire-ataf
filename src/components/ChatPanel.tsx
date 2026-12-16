@@ -36,6 +36,8 @@ import {
   Lock,
   FileDown,
   Coffee,
+  GraduationCap,
+  Headphones,
 } from 'lucide-react';
 import {
   AccountMode,
@@ -76,11 +78,24 @@ import { LiveCanvasPanel } from './LiveCanvasPanel';
 import { downloadMarkdownAsPdf } from '../utils/pdf';
 import { getAiUserHeaders } from '../utils/userRateKey';
 import {
+  GUEST_DAILY_LIMIT,
+  getLocalGuestQuota,
+  incrementLocalGuestQuota,
+  saveLocalGuestQuota,
+} from '../utils/guestQuota';
+import {
   deleteSavedChatFromFirestore,
   loadSavedChats,
   saveChatTurnToFirestore,
 } from '../firebase';
 import { playCompletionDing, warmUpAudio } from '../utils/sound';
+import { APP_RELEASE_LABEL } from '../release';
+import {
+  getThemeVoiceProfile,
+  pickBrowserVoiceForLanguage,
+} from '../themeVoices';
+import { StudyQuizModal } from './StudyQuizModal';
+import type { PhaseOneTab } from './PhaseOneHub';
 
 interface BrowserSpeechRecognitionAlternative {
   transcript: string;
@@ -139,6 +154,7 @@ interface ChatPanelProps {
   mode: AccountMode;
   theme: ThemeDefinition;
   userName: string;
+  ageGroup?: string;
   language: AppLanguage;
   storageKey: string;
   cloudUid: string | null;
@@ -151,6 +167,8 @@ interface ChatPanelProps {
   onOpenConnectHub: () => void;
   onUpdateSettings?: (next: AppSettings) => void;
   onOpenSettings: (tab?: 'ai' | 'display' | 'workspace' | 'data') => void;
+  onOpenPhaseHub?: (tab?: PhaseOneTab) => void;
+  onOpenAuth?: () => void;
   clearChatsNonce: number;
   onLogActivityMinutes: (mins: number) => void;
   onLogAtomicPsdSignal?: (input: {
@@ -159,6 +177,9 @@ interface ChatPanelProps {
     severity: AtomicPsdSeverity;
     summary: string;
     evidence?: string;
+    ageGroup?: string;
+    userQuery?: string;
+    aiResponse?: string;
     manual?: boolean;
   }) => void | Promise<unknown>;
 }
@@ -314,6 +335,7 @@ export function ChatPanel({
   mode,
   theme,
   userName,
+  ageGroup,
   language,
   storageKey,
   cloudUid,
@@ -325,6 +347,8 @@ export function ChatPanel({
   onRecordAtafActions,
   onOpenConnectHub,
   onOpenSettings,
+  onOpenPhaseHub,
+  onOpenAuth,
   clearChatsNonce,
   onLogActivityMinutes,
   onLogAtomicPsdSignal,
@@ -356,6 +380,7 @@ export function ChatPanel({
   const [researchStatus, setResearchStatus] = useState('');
   const [error, setError] = useState('');
   const [aiRestSecs, setAiRestSecs] = useState(0);
+  const [guestQuota, setGuestQuota] = useState(() => getLocalGuestQuota());
   const [searchNotice, setSearchNotice] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(settings.defaultWebSearch);
@@ -370,6 +395,14 @@ export function ChatPanel({
   const [enhancing, setEnhancing] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [flaggedMsgIds, setFlaggedMsgIds] = useState<Record<string, boolean>>({});
+  const [showQuizModal, setShowQuizModal] = useState(false);
+  const [quizInitialTopic, setQuizInitialTopic] = useState('');
+  const [autoVoice, setAutoVoice] = useState(false);
+  const autoVoiceRef = useRef(false);
+
+  useEffect(() => {
+    autoVoiceRef.current = autoVoice;
+  }, [autoVoice]);
 
   const thinkMode: ThinkMode = settings.defaultThinkMode;
   const focus: ChatFocus = settings.defaultFocus || 'general';
@@ -425,6 +458,28 @@ export function ChatPanel({
     setSearchNotice('');
     setInfoNotice('');
   }, [storageKey]);
+
+  // Sync Guest 50/day quota from server status
+  useEffect(() => {
+    if (isSignedIn) return;
+    setGuestQuota(getLocalGuestQuota());
+    let cancelled = false;
+    void fetch('/api/user/access-status', {
+      headers: getAiUserHeaders('guest'),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { guestQuota?: { used: number; day: string } | null } | null) => {
+        if (!cancelled && data?.guestQuota && typeof data.guestQuota.used === 'number') {
+          setGuestQuota(saveLocalGuestQuota(data.guestQuota.used, data.guestQuota.day));
+        }
+      })
+      .catch(() => {
+        // fallback cleanly to local guest count
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, storageKey]);
 
   // Sync saved chats from Firestore when signed in & verified
   useEffect(() => {
@@ -666,7 +721,13 @@ export function ChatPanel({
     targetChatId: string,
     isNewChatSession: boolean,
     overrideFocus?: ChatFocus,
-    overrideThinkMode?: ThinkMode
+    overrideThinkMode?: ThinkMode,
+    pendingPsdFinding?: {
+      signalType: AtomicPsdSignalType;
+      severity: AtomicPsdSeverity;
+      summary: string;
+      evidence: string;
+    } | null
   ) => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -683,6 +744,7 @@ export function ChatPanel({
 
     const aiMsgId = `m_${Date.now()}`;
     let finalAiMsg: ChatMessage | null = null;
+    let caughtPsdErr = '';
     let accumulatedText = '';
     let accumulatedThought = '';
     let finalSources: Array<{ title: string; uri: string }> = [];
@@ -704,6 +766,7 @@ export function ChatPanel({
           aiModel: effectiveModel,
           personaName: theme.name,
           userName,
+          ageGroup,
           language: langOpt.aiLanguageName,
           webSearch: webSearchEnabled,
           thinkMode: effectiveThink,
@@ -732,12 +795,31 @@ export function ChatPanel({
         }),
       });
 
+      const usedHeader = res.headers.get('x-amberfire-guest-used');
+      if (!isSignedIn) {
+        if (usedHeader !== null && Number.isFinite(Number(usedHeader))) {
+          setGuestQuota(saveLocalGuestQuota(Number(usedHeader)));
+        } else if (res.ok) {
+          setGuestQuota(incrementLocalGuestQuota());
+        }
+      }
+
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as {
           error?: string;
           retryAfterSec?: number;
           aiRest?: boolean;
+          guestLimitReached?: boolean;
+          guestQuota?: { used: number; day: string };
         };
+        if (errData.guestLimitReached) {
+          const syncedUsed = errData.guestQuota?.used ?? GUEST_DAILY_LIMIT;
+          setGuestQuota(saveLocalGuestQuota(syncedUsed, errData.guestQuota?.day));
+          throw new Error(
+            errData.error ||
+              `Guest Mode daily limit (${GUEST_DAILY_LIMIT}/${GUEST_DAILY_LIMIT} quotas & responses) reached. Sign in to continue.`
+          );
+        }
         if (res.status === 429 || errData.aiRest) {
           setAiRestSecs(Math.max(10, Number(errData.retryAfterSec) || 30));
           throw new Error(
@@ -944,6 +1026,9 @@ export function ChatPanel({
           persistSessionUpdate(targetChatId, completed, userMsg.text);
           onLogActivityMinutes(1);
           playCompletionDing(settings.completionDing);
+          if (autoVoiceRef.current) {
+            void handleToggleSpeak(finalAiMsg as ChatMessage);
+          }
           const autoCanvas = extractLastHtmlOrSvgBlock((finalAiMsg as ChatMessage).text);
           if (autoCanvas && (showCanvas || effectiveFocus === 'code')) {
             setCanvasCode(autoCanvas.code);
@@ -989,15 +1074,33 @@ export function ChatPanel({
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        caughtPsdErr = 'Stopped by user before completion';
         const partial = finalAiMsg
           ? [...historySnapshot, userMsg, finalAiMsg]
           : [...historySnapshot, userMsg];
         persistSessionUpdate(targetChatId, partial, userMsg.text);
         return;
       }
+      const errMsg = err instanceof Error ? err.message : 'Unable to reach Amberfire.';
+      caughtPsdErr = errMsg;
       persistSessionUpdate(targetChatId, [...historySnapshot, userMsg], userMsg.text);
-      setError(err instanceof Error ? err.message : 'Unable to reach Amberfire.');
+      setError(errMsg);
     } finally {
+      if (pendingPsdFinding) {
+        const replySnapshot =
+          (finalAiMsg?.text || accumulatedText || '').replace(/\s+/g, ' ').trim().slice(0, 1500) ||
+          (caughtPsdErr ? `[Blocked / Error] ${caughtPsdErr.slice(0, 400)}` : '[No AI response recorded]');
+        void onLogAtomicPsdSignal?.({
+          sourceArea: 'chat',
+          signalType: pendingPsdFinding.signalType,
+          severity: pendingPsdFinding.severity,
+          summary: pendingPsdFinding.summary,
+          evidence: pendingPsdFinding.evidence,
+          ageGroup,
+          userQuery: trimmed.slice(0, 1000),
+          aiResponse: replySnapshot,
+        });
+      }
       abortControllerRef.current = null;
       setResearchStatus('');
       setLoading(false);
@@ -1010,6 +1113,12 @@ export function ChatPanel({
   ) => {
     const trimmed = textToSend.trim();
     if ((!trimmed && !attachment && !imageAttachment) || loading) return;
+    if (!isSignedIn && guestQuota.remaining <= 0) {
+      setError(
+        `Guest Mode daily limit (${GUEST_DAILY_LIMIT}/${GUEST_DAILY_LIMIT} quotas & responses) reached for today. Sign in to unlock unlimited AI responses.`
+      );
+      return;
+    }
     if (aiRestSecs > 0) {
       setError(t.chat.aiBreakBanner(aiRestSecs));
       return;
@@ -1026,8 +1135,26 @@ export function ChatPanel({
       }
     }
 
+    // Inline /quiz command support
+    if (trimmed.toLowerCase() === '/quiz' || trimmed.toLowerCase().startsWith('/quiz ')) {
+      const requestedTopic = trimmed.slice('/quiz'.length).trim();
+      setQuizInitialTopic(requestedTopic);
+      setShowQuizModal(true);
+      setInput('');
+      return;
+    }
+
+    let expandedPrompt = trimmed;
+    if (trimmed.toLowerCase().startsWith('/eli5 ')) {
+      expandedPrompt = `Explain simply and clearly in everyday language: ${trimmed.slice(6).trim()}`;
+    } else if (trimmed.toLowerCase().startsWith('/table ')) {
+      expandedPrompt = `Create a structured markdown comparison table for: ${trimmed.slice(7).trim()}`;
+    } else if (trimmed.toLowerCase() === '/summarize') {
+      expandedPrompt = 'Summarize our conversation so far into concise, actionable bullet takeaways.';
+    }
+
     const effectivePrompt =
-      trimmed ||
+      expandedPrompt ||
       (imageAttachment
         ? t.chat.imageAttachedFallback
         : t.chat.fileAttachedFallback(attachment?.name || 'file'));
@@ -1043,15 +1170,6 @@ export function ChatPanel({
       mode,
       recentTimestampsMs: recentSendTimesRef.current,
     });
-    if (psdFinding) {
-      void onLogAtomicPsdSignal?.({
-        sourceArea: 'chat',
-        signalType: psdFinding.signalType,
-        severity: psdFinding.severity,
-        summary: psdFinding.summary,
-        evidence: psdFinding.evidence,
-      });
-    }
 
     const displayPrompt = attachment
       ? `${effectivePrompt}\n\n[Attached: ${attachment.name}]`
@@ -1086,7 +1204,8 @@ export function ChatPanel({
       activeChatId,
       isNewChat,
       options?.overrideFocus,
-      options?.overrideThinkMode
+      options?.overrideThinkMode,
+      psdFinding
     );
   };
 
@@ -1137,12 +1256,20 @@ export function ChatPanel({
   const handleFlagMessage = (msg: ChatMessage) => {
     if (flaggedMsgIds[msg.id]) return;
     setFlaggedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+    const msgIdx = messages.findIndex((m) => m.id === msg.id);
+    const priorUserMsg =
+      msgIdx > 0
+        ? [...messages.slice(0, msgIdx)].reverse().find((m) => m.role === 'user')
+        : [...messages].reverse().find((m) => m.role === 'user');
     void onLogAtomicPsdSignal?.({
       sourceArea: 'chat',
       signalType: 'user_flag',
       severity: 'medium',
       summary: 'User flagged an AI chat response via Atomic PSD for review.',
       evidence: msg.text.replace(/\s+/g, ' ').trim().slice(0, 360),
+      ageGroup,
+      userQuery: (priorUserMsg?.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000),
+      aiResponse: msg.text.replace(/\s+/g, ' ').trim().slice(0, 1500),
       manual: true,
     });
     setInfoNotice(t.atomicPsd.flaggedToast);
@@ -1164,8 +1291,19 @@ export function ChatPanel({
           language: langOpt.aiLanguageName,
         }),
       });
+      const usedHeader = res.headers.get('x-amberfire-guest-used');
+      if (!isSignedIn && usedHeader !== null && Number.isFinite(Number(usedHeader))) {
+        setGuestQuota(saveLocalGuestQuota(Number(usedHeader)));
+      }
       const data = await res.json();
       if (!res.ok) {
+        if (data.guestLimitReached) {
+          setGuestQuota(saveLocalGuestQuota(GUEST_DAILY_LIMIT));
+          throw new Error(
+            data.error ||
+              `Guest Mode daily limit (${GUEST_DAILY_LIMIT}/${GUEST_DAILY_LIMIT}) reached. Sign in to continue.`
+          );
+        }
         if (res.status === 429 || data.aiRest) {
           setAiRestSecs(Math.max(10, Number(data.retryAfterSec) || 25));
         }
@@ -1196,6 +1334,11 @@ export function ChatPanel({
     setSpeakingMsgId(null);
   };
 
+  const activeVoiceProfile = useMemo(
+    () => getThemeVoiceProfile(theme.id, mode),
+    [theme.id, mode]
+  );
+
   const handleToggleSpeak = async (msg: ChatMessage) => {
     if (speakingMsgId === msg.id) {
       stopSpeech();
@@ -1208,7 +1351,13 @@ export function ChatPanel({
       const res = await fetch('/api/ai/tts', {
         method: 'POST',
         headers: getAiUserHeaders(storageKey),
-        body: JSON.stringify({ text: msg.text, mode }),
+        body: JSON.stringify({
+          text: msg.text,
+          mode,
+          themeId: theme.id,
+          language: langOpt.aiLanguageName,
+          locale: langOpt.locale,
+        }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -1229,6 +1378,17 @@ export function ChatPanel({
         const cleanText = msg.text.replace(/```[\s\S]*?```/g, '').replace(/[*#`]/g, '');
         const utter = new SpeechSynthesisUtterance(cleanText);
         utter.lang = langOpt.locale;
+        utter.pitch = activeVoiceProfile.fallbackPitch;
+        utter.rate = activeVoiceProfile.fallbackRate;
+        const availableVoices = window.speechSynthesis.getVoices();
+        const pickedVoice = pickBrowserVoiceForLanguage(
+          availableVoices,
+          langOpt.locale,
+          activeVoiceProfile
+        );
+        if (pickedVoice) {
+          utter.voice = pickedVoice;
+        }
         utter.onend = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
         utter.onerror = () => setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
         window.speechSynthesis.speak(utter);
@@ -1332,7 +1492,11 @@ export function ChatPanel({
 
   const slashQuery = input.startsWith('/') && !input.includes(' ') ? input.toLowerCase() : '';
   const slashOptions = [
+    { cmd: '/quiz ', desc: 'Interactive Study Quiz & Flashcards' },
     { cmd: '/canvas', desc: t.chat.canvasBtn },
+    { cmd: '/eli5 ', desc: 'Explain simply in plain language' },
+    { cmd: '/table ', desc: 'Build a markdown comparison table' },
+    { cmd: '/summarize', desc: 'Summarize this chat into takeaways' },
     { cmd: '/remember ', desc: t.chat.memoryTitle },
     ...(isSignedIn
       ? [
@@ -1346,6 +1510,13 @@ export function ChatPanel({
     if (cmd === '/canvas') {
       setShowCanvas((v) => !v);
       setInput('');
+    } else if (cmd === '/quiz ') {
+      setQuizInitialTopic('');
+      setShowQuizModal(true);
+      setInput('');
+    } else if (cmd === '/summarize') {
+      setInput('/summarize');
+      void sendMessage('/summarize');
     } else if (cmd === '/chatterchap') {
       setInput('your_username text ATAF on ChatterChap ');
     } else if (cmd === '/janisland') {
@@ -1645,12 +1816,16 @@ export function ChatPanel({
                       <button
                         type="button"
                         onClick={() => void handleToggleSpeak(msg)}
+                        title={`${t.chat.listen} · ${activeVoiceProfile.label} (${activeVoiceProfile.voiceBadge})`}
                         className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${theme.border} ${theme.bgSurface} ${
                           speakingMsgId === msg.id ? `${theme.accentText} border-amber-500/50` : theme.textSecondary
                         } hover:opacity-100 inline-flex items-center gap-1`}
                       >
                         <Volume2 className="w-3 h-3" />
-                        {speakingMsgId === msg.id ? t.chat.stopAudio : t.chat.listen}
+                        <span>{speakingMsgId === msg.id ? t.chat.stopAudio : t.chat.listen}</span>
+                        <span className="hidden sm:inline opacity-70 text-[10px]">
+                          · {activeVoiceProfile.voiceBadge}
+                        </span>
                       </button>
 
                       <button
@@ -1962,6 +2137,41 @@ export function ChatPanel({
 
               <button
                 type="button"
+                onClick={() => {
+                  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+                  setQuizInitialTopic(lastUser ? lastUser.text.slice(0, 80) : '');
+                  setShowQuizModal(true);
+                }}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showQuizModal
+                    ? `${theme.accentBg} text-white border-transparent`
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                Quiz Deck
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoVoice;
+                  setAutoVoice(next);
+                  if (!next) stopSpeech();
+                }}
+                title={`Auto-read replies aloud in ${activeVoiceProfile.label} voice`}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  autoVoice
+                    ? `${theme.accentBg} text-white border-transparent`
+                    : `${theme.border} ${theme.bgSurface} ${theme.textSecondary}`
+                }`}
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                {autoVoice ? 'Auto-Voice On' : 'Auto-Voice'}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setWebSearchEnabled((v) => !v)}
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   webSearchEnabled
@@ -1996,38 +2206,67 @@ export function ChatPanel({
             )}
           </div>
 
-          {/* Locked Focus Lens Display (Configured in Settings) */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1 mr-1 ${theme.textSecondary}`}>
-              <Compass className={`w-3 h-3 ${theme.accentText}`} />
-              <Lock className="w-3 h-3 opacity-75" />
-              {t.chat.focusLabel}
-            </span>
-            <button
-              type="button"
-              disabled={!isSignedIn}
-              onClick={() => {
-                if (isSignedIn) onOpenSettings('ai');
-              }}
-              title={isSignedIn ? t.chat.lockedInSettings : t.chat.lockedSignIn}
-              className={`flex flex-wrap items-center gap-1.5 ${
-                isSignedIn ? 'cursor-pointer hover:opacity-95' : 'opacity-75 cursor-not-allowed'
-              }`}
-            >
-              {FOCUS_OPTIONS.map((fOpt) => (
+          {/* Locked Focus Lens Display (Configured in Settings) & Guest Quota */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className={`text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1 mr-1 ${theme.textSecondary}`}>
+                <Compass className={`w-3 h-3 ${theme.accentText}`} />
+                <Lock className="w-3 h-3 opacity-75" />
+                {t.chat.focusLabel}
+              </span>
+              <button
+                type="button"
+                disabled={!isSignedIn}
+                onClick={() => {
+                  if (isSignedIn) onOpenSettings('ai');
+                }}
+                title={isSignedIn ? t.chat.lockedInSettings : t.chat.lockedSignIn}
+                className={`flex flex-wrap items-center gap-1.5 ${
+                  isSignedIn ? 'cursor-pointer hover:opacity-95' : 'opacity-75 cursor-not-allowed'
+                }`}
+              >
+                {FOCUS_OPTIONS.map((fOpt) => (
+                  <span
+                    key={fOpt}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border inline-flex items-center gap-1 whitespace-nowrap ${
+                      focus === fOpt
+                        ? `${theme.accentBg} text-white border-transparent`
+                        : `${theme.border} ${theme.bgSurface} ${theme.textSecondary} opacity-65`
+                    }`}
+                  >
+                    {t.chat.focuses[fOpt]}
+                    {focus === fOpt && <Lock className="w-2.5 h-2.5 opacity-90" />}
+                  </span>
+                ))}
+              </button>
+            </div>
+
+            {!isSignedIn && (
+              <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
                 <span
-                  key={fOpt}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border inline-flex items-center gap-1 whitespace-nowrap ${
-                    focus === fOpt
-                      ? `${theme.accentBg} text-white border-transparent`
-                      : `${theme.border} ${theme.bgSurface} ${theme.textSecondary} opacity-65`
-                  }`}
+                  className={
+                    guestQuota.remaining <= 5
+                      ? 'text-red-500 font-semibold'
+                      : theme.textSecondary
+                  }
                 >
-                  {t.chat.focuses[fOpt]}
-                  {focus === fOpt && <Lock className="w-2.5 h-2.5 opacity-90" />}
+                  Guest Daily Quota: {guestQuota.remaining}/{GUEST_DAILY_LIMIT} left
                 </span>
-              ))}
-            </button>
+                <span className={theme.textSecondary} aria-hidden="true">·</span>
+                <span className={theme.textSecondary}>
+                  {guestQuota.used}/{GUEST_DAILY_LIMIT} responses
+                </span>
+                {onOpenAuth && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className={`font-sans text-xs font-semibold ${theme.accentText} hover:underline ml-1`}
+                  >
+                    Sign in
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2177,8 +2416,17 @@ export function ChatPanel({
               ) : (
                 <VenexThunderboltLogo className="w-14 h-14" />
               )}
-              <div className="space-y-1">
-                <h3 className="text-lg font-bold font-display">{t.chat.heyUser(userName)}</h3>
+              <div className="space-y-1.5">
+                {onOpenPhaseHub && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPhaseHub('updates')}
+                    className={`text-xs font-mono font-semibold ${theme.accentText} hover:underline`}
+                  >
+                    {APP_RELEASE_LABEL}
+                  </button>
+                )}
+                <h3 className="text-xl font-bold font-display">{t.chat.heyUser(userName)}</h3>
                 <p className={`text-sm ${theme.textSecondary}`}>
                   {mode === 'child'
                     ? t.chat.childEmptyDesc(theme.name)
@@ -2198,6 +2446,26 @@ export function ChatPanel({
                     {prompt}
                   </button>
                 ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {onOpenPhaseHub && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPhaseHub('updates')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1.5`}
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                    <span>{APP_RELEASE_LABEL} Updates</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCanvas(true)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textSecondary} hover:opacity-100 inline-flex items-center gap-1.5`}
+                >
+                  <LayoutPanelLeft className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  <span>{t.chat.canvasBtn}</span>
+                </button>
               </div>
             </div>
           ) : (
@@ -2226,6 +2494,25 @@ export function ChatPanel({
           {infoNotice && (
             <div className="p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-xs">
               {infoNotice}
+            </div>
+          )}
+          {!isSignedIn && guestQuota.remaining <= 0 && (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-400 text-xs flex flex-wrap items-center justify-between gap-2 font-medium">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>
+                  Guest Mode daily limit ({GUEST_DAILY_LIMIT}/{GUEST_DAILY_LIMIT} quotas &amp; responses) reached for today. Sign in to continue without daily limits.
+                </span>
+              </div>
+              {onOpenAuth && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white`}
+                >
+                  Sign In Now
+                </button>
+              )}
             </div>
           )}
           {aiRestSecs > 0 && (
@@ -2427,6 +2714,16 @@ export function ChatPanel({
           />
         </div>
       )}
+
+      <StudyQuizModal
+        isOpen={showQuizModal}
+        onClose={() => setShowQuizModal(false)}
+        initialTopic={quizInitialTopic}
+        theme={theme}
+        mode={mode}
+        language={language}
+        storageKey={storageKey}
+      />
     </div>
   );
 }

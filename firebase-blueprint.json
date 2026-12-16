@@ -645,6 +645,18 @@
           "type": "string",
           "maxLength": 600
         },
+        "ageGroup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "userQuery": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "aiResponse": {
+          "type": "string",
+          "maxLength": 1500
+        },
         "status": {
           "type": "string",
           "enum": ["pending_review", "reviewed_safe", "confirmed_issue", "dismissed"]
@@ -675,6 +687,9 @@
         "severity",
         "summary",
         "evidence",
+        "ageGroup",
+        "userQuery",
+        "aiResponse",
         "status",
         "adminNote",
         "reviewedBy",
@@ -744,6 +759,49 @@
         "favoriteGame",
         "updatedAt"
       ]
+    },
+    "AdminShift": {
+      "title": "AdminShift",
+      "description": "Monitor work time and shift schedule shared strictly among verified Amberfire Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "adminName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "assignedEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "focusArea": {
+          "type": "string",
+          "enum": ["atomic_psd", "ai_telemetry", "leaderboard", "full_watch", "general"]
+        },
+        "shiftDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "startTime": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "endTime": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "durationMinutes": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "active", "completed"]
+        },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "adminUid",
+        "adminEmail",
+        "adminName",
+        "assignedEmail",
+        "focusArea",
+        "shiftDate",
+        "startTime",
+        "endTime",
+        "durationMinutes",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -798,6 +856,10 @@
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Live public Games Arena player rankings."
+    },
+    "/adminShifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/AdminShift" },
+      "description": "Shared admin monitor work times and shift schedule."
     }
   }
 }

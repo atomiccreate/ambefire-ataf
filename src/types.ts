@@ -277,11 +277,14 @@ export interface AtomicPsdReport {
   id: string;
   reporterUid: string;
   reporterName: string;
+  ageGroup?: string;
   sourceArea: AtomicPsdSourceArea;
   signalType: AtomicPsdSignalType;
   severity: AtomicPsdSeverity;
   summary: string;
   evidence: string;
+  userQuery?: string;
+  aiResponse?: string;
   status: AtomicPsdStatus;
   adminNote: string;
   reviewedBy: string;
@@ -324,16 +327,66 @@ export interface LeaderboardEntry {
   updatedAtMs: number;
 }
 
+export type AdminShiftFocusArea =
+  | 'atomic_psd'
+  | 'ai_telemetry'
+  | 'leaderboard'
+  | 'full_watch'
+  | 'general';
+
+export type AdminShiftStatus = 'scheduled' | 'active' | 'completed';
+
+export interface AdminShiftRecord {
+  id: string;
+  adminUid: string;
+  adminEmail: string;
+  adminName: string;
+  assignedEmail: string;
+  focusArea: AdminShiftFocusArea;
+  shiftDate: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  status: AdminShiftStatus;
+  notes: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface TelemetryHistoryEntry {
+  atMs: number;
+  route: string;
+  ageGroup: string;
+  userQuery: string;
+  aiResponse: string;
+  flagSummary?: string;
+  bytesIn?: number;
+  bytesOut?: number;
+  durationMs?: number;
+}
+
 export interface ServerTelemetryUser {
   userKey: string;
   userName: string;
+  ageGroup?: string;
   requestCount: number;
   rateRestHits: number;
   misuseFlags: number;
   lastRoute: string;
   lastSeenMs: number;
   lastFlagSummary: string;
+  lastUserQuery?: string;
+  lastAiResponse?: string;
+  bytesIn?: number;
+  bytesOut?: number;
+  lastBytesIn?: number;
+  lastBytesOut?: number;
+  lastDurationMs?: number;
+  recentHistory?: TelemetryHistoryEntry[];
   restUntilMs: number;
   suspended: boolean;
   suspendReason: string;
+  isGuest?: boolean;
+  dailyUsed?: number;
+  dailyLimit?: number | null;
 }

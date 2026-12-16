@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { FunctionDeclaration } from '@google/genai';
 import { evaluate as mathEvaluate, format as mathFormat } from 'mathjs';
+import { getThemeVoiceProfile } from '../src/themeVoices';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -356,17 +357,92 @@ const AI_DEMAND_BREAK_MSG =
 const USER_WINDOW_MS = 45_000;
 const USER_MAX_REQUESTS = 7;
 const USER_REST_MS = 35_000;
+const GUEST_DAILY_LIMIT = 50;
 const userDemandState = new Map<string, { timestamps: number[]; restUntil: number }>();
+const guestDailyQuota = new Map<string, { day: string; used: number }>();
+
+function getUtcDayStamp(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getClientIpBucket(req: Request): string {
+  const forwarded = req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  const ip = forwarded || req.ip || 'anonymous';
+  return `ip:${ip.slice(0, 64)}`;
+}
+
+function getGuestQuotaStatusForReq(req: Request, key: string): {
+  isGuest: boolean;
+  day: string;
+  used: number;
+  remaining: number;
+  limit: number;
+} {
+  const isGuest = !key.startsWith('uid:');
+  const day = getUtcDayStamp();
+  if (!isGuest) {
+    return { isGuest: false, day, used: 0, remaining: GUEST_DAILY_LIMIT, limit: GUEST_DAILY_LIMIT };
+  }
+  const ipBucket = getClientIpBucket(req);
+  const devRec = guestDailyQuota.get(key);
+  const ipRec = guestDailyQuota.get(ipBucket);
+  const devUsed = devRec && devRec.day === day ? devRec.used : 0;
+  const ipUsed = ipRec && ipRec.day === day ? ipRec.used : 0;
+  const used = Math.max(devUsed, ipUsed);
+  return {
+    isGuest: true,
+    day,
+    used,
+    remaining: Math.max(0, GUEST_DAILY_LIMIT - used),
+    limit: GUEST_DAILY_LIMIT,
+  };
+}
+
+function incrementGuestQuotaForReq(req: Request, key: string) {
+  const day = getUtcDayStamp();
+  const ipBucket = getClientIpBucket(req);
+  for (const bucket of new Set([key, ipBucket])) {
+    const existing = guestDailyQuota.get(bucket);
+    const nextUsed = existing && existing.day === day ? existing.used + 1 : 1;
+    guestDailyQuota.set(bucket, { day, used: nextUsed });
+  }
+  if (guestDailyQuota.size > 2000) {
+    for (const [k, v] of guestDailyQuota) {
+      if (v.day !== day) guestDailyQuota.delete(k);
+    }
+  }
+}
+
+interface TelemetryHistoryEntry {
+  atMs: number;
+  route: string;
+  ageGroup: string;
+  userQuery: string;
+  aiResponse: string;
+  flagSummary?: string;
+  bytesIn?: number;
+  bytesOut?: number;
+  durationMs?: number;
+}
 
 interface TelemetryRecord {
   userKey: string;
   userName: string;
+  ageGroup: string;
   requestCount: number;
   rateRestHits: number;
   misuseFlags: number;
   lastRoute: string;
   lastSeenMs: number;
   lastFlagSummary: string;
+  lastUserQuery: string;
+  lastAiResponse: string;
+  bytesIn: number;
+  bytesOut: number;
+  lastBytesIn: number;
+  lastBytesOut: number;
+  lastDurationMs: number;
+  recentHistory: TelemetryHistoryEntry[];
 }
 
 const userTelemetry = new Map<string, TelemetryRecord>();
@@ -377,6 +453,9 @@ let globalAiPausedState: { paused: boolean; reason: string; by: string } = {
   by: '',
 };
 let totalAiRequestsCounter = 0;
+let totalServerBytesIn = 0;
+let totalServerBytesOut = 0;
+let totalWebRequestsCounter = 0;
 
 function checkPromptMisuseSignal(rawText: string): string | null {
   const s = (rawText || '').trim();
@@ -507,21 +586,41 @@ function enforcePerUserRest(req: Request, res: Response): boolean {
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   const rawName = typeof body.userName === 'string' && body.userName.trim() ? body.userName.trim().slice(0, 80) : '';
+  const rawAgeGroup =
+    typeof body.ageGroup === 'string' && body.ageGroup.trim()
+      ? body.ageGroup.trim().slice(0, 60)
+      : body.mode === 'child'
+      ? 'Child (Under 13)'
+      : body.mode === 'work'
+      ? 'Adult (Work 18+)'
+      : body.mode === 'adult'
+      ? (key.startsWith('uid:') ? 'Adult (18+)' : 'Guest (18+)')
+      : '';
   let tele = userTelemetry.get(key);
   if (!tele) {
     tele = {
       userKey: key,
       userName: rawName || key,
+      ageGroup: rawAgeGroup || 'Unknown',
       requestCount: 0,
       rateRestHits: 0,
       misuseFlags: 0,
       lastRoute: req.path,
       lastSeenMs: now,
       lastFlagSummary: '',
+      lastUserQuery: '',
+      lastAiResponse: '',
+      bytesIn: 0,
+      bytesOut: 0,
+      lastBytesIn: 0,
+      lastBytesOut: 0,
+      lastDurationMs: 0,
+      recentHistory: [],
     };
     userTelemetry.set(key, tele);
   }
   if (rawName) tele.userName = rawName;
+  if (rawAgeGroup) tele.ageGroup = rawAgeGroup;
   tele.requestCount += 1;
   tele.lastRoute = req.path;
   tele.lastSeenMs = now;
@@ -534,13 +633,33 @@ function enforcePerUserRest(req: Request, res: Response): boolean {
       : typeof body.target === 'string'
       ? body.target
       : '';
+  const cleanSample = promptSample.trim().slice(0, 600);
+  if (cleanSample) {
+    tele.lastUserQuery = cleanSample;
+  }
   const misuseReason = checkPromptMisuseSignal(promptSample);
   if (misuseReason) {
     tele.misuseFlags += 1;
     tele.lastFlagSummary = misuseReason;
   }
 
+  const pushBlockedHistory = (blockedMsg: string, flagSummary = '') => {
+    tele!.lastAiResponse = blockedMsg.slice(0, 900);
+    tele!.recentHistory.unshift({
+      atMs: now,
+      route: req.path,
+      ageGroup: tele!.ageGroup || 'Unknown',
+      userQuery: cleanSample || '(no prompt)',
+      aiResponse: blockedMsg.slice(0, 900),
+      ...(flagSummary ? { flagSummary } : {}),
+    });
+    if (tele!.recentHistory.length > 15) {
+      tele!.recentHistory.length = 15;
+    }
+  };
+
   if (globalAiPausedState.paused) {
+    pushBlockedHistory(`[Paused] ${globalAiPausedState.reason || 'AI generation paused by Admin'}`, 'Global AI Pause');
     res.status(503).json({
       error: globalAiPausedState.reason || 'AI generation is temporarily paused by Amberfire Admin.',
       globalPause: true,
@@ -550,11 +669,27 @@ function enforcePerUserRest(req: Request, res: Response): boolean {
 
   const susp = findSuspensionForKey(key);
   if (susp) {
+    pushBlockedHistory(`[Suspended] ${susp.reason || 'Access suspended by Atomic PSD / Admin'}`, 'Account Suspended');
     res.status(403).json({
       error: susp.reason || 'Access to Amberfire AI has been shut down by an administrator.',
       suspended: true,
     });
     return false;
+  }
+
+  const guestStatus = getGuestQuotaStatusForReq(req, key);
+  if (guestStatus.isGuest) {
+    if (guestStatus.used >= GUEST_DAILY_LIMIT) {
+      tele.rateRestHits += 1;
+      tele.lastFlagSummary = `Guest daily quota reached (${GUEST_DAILY_LIMIT}/${GUEST_DAILY_LIMIT} today)`;
+      pushBlockedHistory(`[Blocked] Guest daily quota reached (${GUEST_DAILY_LIMIT}/${GUEST_DAILY_LIMIT})`, tele.lastFlagSummary);
+      res.status(429).json({
+        error: `Guest Mode is limited to ${GUEST_DAILY_LIMIT} AI quotas and ${GUEST_DAILY_LIMIT} responses per day. Sign in to unlock full Amberfire AI access.`,
+        guestLimitReached: true,
+        guestQuota: guestStatus,
+      });
+      return false;
+    }
   }
 
   let entry = userDemandState.get(key);
@@ -590,6 +725,14 @@ function enforcePerUserRest(req: Request, res: Response): boolean {
       aiRest: true,
     });
     return false;
+  }
+
+  if (guestStatus.isGuest) {
+    incrementGuestQuotaForReq(req, key);
+    const updatedGuest = getGuestQuotaStatusForReq(req, key);
+    res.setHeader('x-amberfire-guest-used', String(updatedGuest.used));
+    res.setHeader('x-amberfire-guest-remaining', String(updatedGuest.remaining));
+    res.setHeader('x-amberfire-guest-limit', String(GUEST_DAILY_LIMIT));
   }
 
   if (userDemandState.size > 1500) {
@@ -2188,7 +2331,45 @@ function inferMoodWhenNeeded(userMsg: string, replyText: string, mode: string): 
   return 'neutral';
 }
 
-function createMoodStreamEmitter(sendEvent: (payload: Record<string, unknown>) => void) {
+function recordTelemetryAiExchange(
+  req: Request,
+  userQuery?: string,
+  aiResponse?: string,
+  ageGroup?: string
+) {
+  const key = getRequestUserKey(req);
+  const tele = userTelemetry.get(key);
+  if (!tele) return;
+  if (typeof ageGroup === 'string' && ageGroup.trim()) {
+    tele.ageGroup = ageGroup.trim().slice(0, 60);
+  }
+  const cleanQuery = typeof userQuery === 'string' ? userQuery.trim().slice(0, 600) : '';
+  const cleanResp = typeof aiResponse === 'string' ? aiResponse.trim().slice(0, 900) : '';
+  if (cleanQuery) {
+    tele.lastUserQuery = cleanQuery;
+  }
+  if (cleanResp) {
+    tele.lastAiResponse = cleanResp;
+  }
+  if (cleanQuery || cleanResp) {
+    tele.recentHistory.unshift({
+      atMs: Date.now(),
+      route: req.path,
+      ageGroup: tele.ageGroup || 'Unknown',
+      userQuery: cleanQuery || tele.lastUserQuery || '(query)',
+      aiResponse: cleanResp || '(no response)',
+      ...(tele.lastFlagSummary ? { flagSummary: tele.lastFlagSummary } : {}),
+    });
+    if (tele.recentHistory.length > 15) {
+      tele.recentHistory.length = 15;
+    }
+  }
+}
+
+function createMoodStreamEmitter(
+  sendEvent: (payload: Record<string, unknown>) => void,
+  onFlushText?: (cleanText: string) => void
+) {
   let prefixBuffer = '';
   let resolvedHeader = false;
   let detectedMood: ServerAiMood = 'neutral';
@@ -2257,6 +2438,9 @@ function createMoodStreamEmitter(sendEvent: (payload: Record<string, unknown>) =
       if (inferred !== 'neutral') {
         detectedMood = inferred;
       }
+    }
+    if (onFlushText) {
+      onFlushText(fullCleanText);
     }
     return detectedMood;
   };
@@ -2363,7 +2547,8 @@ function buildSystemInstruction(
   const safeName = userName || 'friend';
   const modelRule = buildModelDirective(aiModel, mode);
   const languageRule = `Language rule: Always write your full response naturally in ${languageName}, unless the user explicitly asks to translate or answer in a different language.`;
-  const atafRule = `Brand & leadership knowledge: Amberfire was created by ATAF (Atomic Tech and Film). When asked who owns, founded, or leads ATAF (or any related questions about ATAF leadership, owners, or marketing head), clearly state that Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, Krishiv Srivastav serves as Sales President and Chief Operational Officer (COO), Bay Xu serves as Market Genius and Head of Marketing, with Ayaansh Srivastav as Head of Tech and Rivan Gaikwad as Head of Film. Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, Chatterbot (exclusive to ChatterChap), and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
+  const atafRule = `Brand & leadership knowledge: Amberfire (Phase 1 · version atf-1-) was created by ATAF (Atomic Tech and Film). When asked what version or update Amberfire is on, state that this is Phase 1 (version atf-1-). When asked who owns, founded, or leads ATAF (or any related questions about ATAF leadership, owners, or marketing head), clearly state that Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, Krishiv Srivastav serves as Sales President and Chief Operational Officer (COO), Bay Xu serves as Market Genius and Head of Marketing, with Ayaansh Srivastav as Head of Tech and Rivan Gaikwad as Head of Film. Official ATAF ecosystem & sponsors include chatterchap.netlify.app, v0-janisland.vercel.app, atomic-typing.vercel.app, Chatterbot (exclusive to ChatterChap), and YouTube channels @ACAFAtomic1 and @ATAFAtomicTech. Only mention these details when asked or relevant.`;
+  const atomicPsdRule = `App PSD / Atomic PSD knowledge: Whenever asked about Atomic PSD, app PSD, or PSD, clearly explain that "Atomic PSD is a system that enforces unsafe chats and when reported is taken care of by systems." Note that Amberfire's automated safety checks and admin review systems handle reported messages and unsafe activity to keep users protected.`;
   const expressionRule =
     expressionLevel === 'minimal'
       ? `Expression rule: Keep your tone calm, neutral, and matter-of-fact. Do not emit any [[mood:...]] tags.`
@@ -2371,7 +2556,7 @@ function buildSystemInstruction(
       ? `Expression rule: Be noticeably expressive, lively, warm, and personable! Start your replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters whenever an emotion fits.`
       : mode === 'work'
       ? `Expression rule: Stay crisp and executive on routine briefs and analysis, and show natural human warmth, encouragement, or curiosity when the situation calls for it (such as celebrating milestones or unblocking tough problems). Optionally prefix ONLY expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] at the very start; omit any tag for neutral answers.`
-      : `Expression rule: Show natural human expression when needed! Match the moment—bring genuine warmth, enthusiasm, curiosity, playful wit, pride, or empathy when chatting about exciting news, creative ideas, tough frustrations, jokes, or personal favorites (with natural cadence and tasteful emoji when fitting). For pure quick facts, math, or strict code lookups, stay sharp without forcing fluff. Optionally start expressive replies with [[mood:tag]] using one of one [happy, excited, curious, playful, empathetic, proud] as the very first characters; omit any tag when a neutral tone fits best.`.replace('one of one [', 'one of [');
+      : `Expression rule: Show natural human expression when needed! Match the moment—bring genuine warmth, enthusiasm, curiosity, playful wit, pride, or empathy when chatting about exciting news, creative ideas, tough frustrations, jokes, or personal favorites (with natural cadence and tasteful emoji when fitting). For pure quick facts, math, or strict code lookups, stay sharp without forcing fluff. Optionally start expressive replies with [[mood:tag]] using one of [happy, excited, curious, playful, empathetic, proud] as the very first characters; omit any tag when a neutral tone fits best.`;
   const speedRule =
     thinkMode === 'council'
       ? 'AI Council Consensus mode active: synthesize multiple specialist perspectives (analytical reasoner, fact & edge-case critic, creative strategist) into the sharpest, highest-accuracy final response.'
@@ -2404,6 +2589,7 @@ function buildSystemInstruction(
       memoryRule,
       pdfHint,
       atafRule,
+      atomicPsdRule,
       speedRule,
       languageRule,
     ]
@@ -2426,6 +2612,7 @@ function buildSystemInstruction(
       canvasHint,
       pdfHint,
       atafRule,
+      atomicPsdRule,
       speedRule,
       languageRule,
     ]
@@ -2445,6 +2632,7 @@ function buildSystemInstruction(
     canvasHint,
     pdfHint,
     atafRule,
+    atomicPsdRule,
     speedRule,
     languageRule,
   ]
@@ -2615,6 +2803,70 @@ export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '6mb' }));
 
+  // Live server-wide & per-user web bandwidth tracking middleware
+  app.use('/api', (req: Request, res: Response, next) => {
+    const startMs = Date.now();
+    const headerBytes = Number(req.header('content-length'));
+    let reqBytes = Number.isFinite(headerBytes) && headerBytes > 0 ? headerBytes : 0;
+    if (!reqBytes && req.body && typeof req.body === 'object') {
+      try {
+        reqBytes = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+      } catch {
+        reqBytes = 0;
+      }
+    }
+    reqBytes += Buffer.byteLength(req.originalUrl || req.url || '', 'utf8');
+
+    let resBytes = 0;
+    const origWrite = res.write.bind(res) as (...args: unknown[]) => boolean;
+    const origEnd = res.end.bind(res) as (...args: unknown[]) => Response;
+
+    const countChunkBytes = (chunk: unknown, encoding?: BufferEncoding) => {
+      if (!chunk) return 0;
+      if (Buffer.isBuffer(chunk)) return chunk.length;
+      if (chunk instanceof Uint8Array) return chunk.byteLength;
+      if (typeof chunk === 'string') return Buffer.byteLength(chunk, encoding || 'utf8');
+      return 0;
+    };
+
+    res.write = ((chunk: unknown, encodingOrCb?: unknown, cb?: unknown) => {
+      const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : undefined;
+      resBytes += countChunkBytes(chunk, enc);
+      return origWrite(chunk, encodingOrCb, cb);
+    }) as Response['write'];
+
+    res.end = ((chunk?: unknown, encodingOrCb?: unknown, cb?: unknown) => {
+      const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : undefined;
+      resBytes += countChunkBytes(chunk, enc);
+      return origEnd(chunk, encodingOrCb, cb);
+    }) as Response['end'];
+
+    totalWebRequestsCounter += 1;
+    totalServerBytesIn += reqBytes;
+
+    res.on('finish', () => {
+      const durationMs = Math.max(1, Date.now() - startMs);
+      totalServerBytesOut += resBytes;
+      if (req.path.startsWith('/admin/')) return;
+      const key = getRequestUserKey(req);
+      const tele = userTelemetry.get(key);
+      if (tele) {
+        tele.bytesIn += reqBytes;
+        tele.bytesOut += resBytes;
+        tele.lastBytesIn = reqBytes;
+        tele.lastBytesOut = resBytes;
+        tele.lastDurationMs = durationMs;
+        if (tele.recentHistory.length > 0 && tele.recentHistory[0].bytesOut === undefined) {
+          tele.recentHistory[0].bytesIn = reqBytes;
+          tele.recentHistory[0].bytesOut = resBytes;
+          tele.recentHistory[0].durationMs = durationMs;
+        }
+      }
+    });
+
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     let hasAiKey = false;
     try {
@@ -2634,6 +2886,7 @@ export function createApiApp(): express.Express {
         mode = 'adult',
         personaName = 'Amberfire',
         userName = 'Player',
+        ageGroup,
         workTool,
         language = 'English',
         webSearch = true,
@@ -3110,6 +3363,13 @@ export function createApiApp(): express.Express {
           ? extracted.mood
           : inferMoodWhenNeeded(trimmedMsg, extracted.cleanText, mode);
 
+      recordTelemetryAiExchange(
+        req,
+        trimmedMsg,
+        extracted.cleanText,
+        typeof ageGroup === 'string' ? ageGroup : undefined
+      );
+
       res.json({
         reply: extracted.cleanText,
         mood: finalMood,
@@ -3139,6 +3399,7 @@ export function createApiApp(): express.Express {
         mode = 'adult',
         personaName = 'Amberfire',
         userName = 'Player',
+        ageGroup,
         workTool,
         language = 'English',
         webSearch = true,
@@ -3249,7 +3510,14 @@ export function createApiApp(): express.Express {
       }
       let searchFallbackNotice = '';
 
-      const emitter = createMoodStreamEmitter(sendEvent);
+      const emitter = createMoodStreamEmitter(sendEvent, (cleanReplyText) => {
+        recordTelemetryAiExchange(
+          req,
+          trimmedMsg,
+          cleanReplyText,
+          typeof ageGroup === 'string' ? ageGroup : undefined
+        );
+      });
 
       if (matchedAtafApp) {
         sendEvent({ status: `Connecting to ${matchedAtafApp.name}...` });
@@ -3857,7 +4125,7 @@ export function createApiApp(): express.Express {
       const behaviorNote = buildBehaviorDirective(behavior as BehaviorInput | undefined, mode);
 
       const systemInstruction = [
-        `You are Amberfire Code Studio by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
+        `You are Amberfire Code Studio (Phase 1 · version atf-1-) by ATAF (Atomic Tech and Film) assisting ${userName || 'Developer'}.`,
         `If asked about ATAF ownership or leadership: Ayaansh Srivastav founded ATAF with Co-Founder Rivan Gaikwad, Krishiv Srivastav is Sales President and Chief Operational Officer (COO), Bay Xu is Market Genius and Head of Marketing, with Ayaansh as Head of Tech and Rivan as Head of Film.`,
         modelDirective,
         langRule,
@@ -4027,6 +4295,135 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/ai/quiz', async (req: Request, res: Response) => {
+    if (!enforcePerUserRest(req, res)) return;
+    try {
+      const {
+        topic,
+        difficulty = 'medium',
+        mode = 'adult',
+        language = 'English',
+      } = req.body ?? {};
+      const cleanTopic =
+        typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 180) : '';
+      if (!cleanTopic) {
+        res.status(400).json({ error: 'Quiz topic is required.' });
+        return;
+      }
+
+      const safeDiff =
+        difficulty === 'easy' || difficulty === 'hard' ? difficulty : 'medium';
+      const safeMode = mode === 'child' || mode === 'work' ? mode : 'adult';
+      const safeLanguage =
+        typeof language === 'string' && language.trim() ? language.trim().slice(0, 40) : 'English';
+
+      const apiKey = resolveApiKey();
+      const keySig = apiKey.slice(-8);
+      const ai = getGeminiClient();
+
+      const audiencePrompt =
+        safeMode === 'child'
+          ? 'Keep everything 100% G-rated, clear, playful, and encouraging for kids and young learners.'
+          : safeMode === 'work'
+          ? 'Focus on practical, executive/engineering mastery, real-world scenarios, and crisp precision.'
+          : 'Keep questions engaging, accurate, and thoughtfully challenging.';
+
+      const response = await generateWithModelFallback(ai, keySig, {
+        contents: `Create a study pack on "${cleanTopic}" at ${safeDiff} difficulty. Return 4 flashcards (concise front prompt/term and clear back explanation) and 5 multiple-choice questions (4 options each, 0-based correctIndex, and 1-sentence explanation). Write all content strictly in ${safeLanguage}.`,
+        config: {
+          systemInstruction: `You are Amberfire Study Studio. ${audiencePrompt} Output valid JSON only matching the requested schema, strictly in ${safeLanguage}.`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              topic: { type: Type.STRING },
+              flashcards: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    front: { type: Type.STRING },
+                    back: { type: Type.STRING },
+                  },
+                  required: ['front', 'back'],
+                },
+              },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    prompt: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['prompt', 'options', 'correctIndex', 'explanation'],
+                },
+              },
+            },
+            required: ['topic', 'flashcards', 'questions'],
+          },
+        },
+      });
+
+      const raw = (response.text || '')
+        .replace(/^```json\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(raw) as {
+        topic?: string;
+        flashcards?: Array<{ front?: string; back?: string }>;
+        questions?: Array<{
+          prompt?: string;
+          options?: string[];
+          correctIndex?: number;
+          explanation?: string;
+        }>;
+      };
+
+      const flashcards = (parsed.flashcards || [])
+        .filter((c) => c.front && c.back)
+        .slice(0, 6);
+      const questions = (parsed.questions || [])
+        .filter(
+          (q) =>
+            q.prompt &&
+            Array.isArray(q.options) &&
+            q.options.length >= 2 &&
+            typeof q.correctIndex === 'number'
+        )
+        .slice(0, 6)
+        .map((q) => ({
+          prompt: String(q.prompt),
+          options: q.options!.slice(0, 4).map(String),
+          correctIndex: Math.max(
+            0,
+            Math.min(q.options!.slice(0, 4).length - 1, Math.round(q.correctIndex!))
+          ),
+          explanation: String(q.explanation || ''),
+        }));
+
+      if (flashcards.length === 0 && questions.length === 0) {
+        res.status(502).json({ error: 'Could not build study pack. Try another topic.' });
+        return;
+      }
+
+      res.json({
+        topic: parsed.topic || cleanTopic,
+        difficulty: safeDiff,
+        flashcards,
+        questions,
+      });
+    } catch (err: unknown) {
+      const msg = formatCleanApiError(err, 'Failed to generate study quiz.');
+      res.status(isQuotaError(err) ? 429 : 500).json({ error: msg });
+    }
+  });
+
   app.post('/api/ataf/probe', async (req: Request, res: Response) => {
     try {
       const { url, bridgeUrl } = req.body ?? {};
@@ -4148,7 +4545,13 @@ export function createApiApp(): express.Express {
   app.post('/api/ai/tts', async (req: Request, res: Response) => {
     if (!enforcePerUserRest(req, res)) return;
     try {
-      const { text, mode = 'adult' } = req.body ?? {};
+      const {
+        text,
+        mode = 'adult',
+        themeId = '',
+        language = '',
+        locale = '',
+      } = req.body ?? {};
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Text is required for speech.' });
         return;
@@ -4159,37 +4562,85 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const safeMode = mode === 'child' || mode === 'work' ? mode : 'adult';
+      const voiceProfile = getThemeVoiceProfile(
+        typeof themeId === 'string' ? themeId : undefined,
+        safeMode
+      );
+      const targetLanguage =
+        typeof language === 'string' && language.trim() ? language.trim() : 'English';
+      const style = `${voiceProfile.stylePrompt}. Speak strictly in ${targetLanguage} only without switching languages.`;
+      const rawLocale =
+        typeof locale === 'string' && locale.trim() ? locale.trim() : 'en-US';
+      const speechLocale = rawLocale === 'la' ? 'en-US' : rawLocale;
+
       const { client: ttsAi } = getTtsGeminiClient();
-      const voiceName = mode === 'child' ? 'Puck' : 'Kore';
-      const style =
-        mode === 'child'
-          ? 'Friendly, warm, cheerful storyteller voice'
-          : 'Clear, engaging, natural conversational voice';
+      let base64Audio: string | undefined;
 
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
+      for (const ttsModel of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const) {
+        try {
+          const interaction = await ttsAi.interactions.create({
+            model: ttsModel,
+            input: [
               {
+                type: 'text',
                 text: spokenText,
-                speechMetadata: { style },
-              } as never,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style,
+                  },
+                ],
+              },
             ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language: speechLocale,
+                  voice: voiceProfile.geminiVoice,
+                },
+              ],
             },
-          },
-        } as never,
-      });
+            store: false,
+          } as never);
+          const candidateData = (interaction as unknown as { output_audio?: { data?: string } })
+            ?.output_audio?.data;
+          if (typeof candidateData === 'string' && candidateData) {
+            base64Audio = candidateData;
+            break;
+          }
+        } catch {
+          // Try next TTS tier
+        }
+      }
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        const response = await ttsAi.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: spokenText,
+                  speechMetadata: { style },
+                } as never,
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: voiceProfile.geminiVoice },
+              },
+            },
+          } as never,
+        });
+        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      }
+
       if (!base64Audio) {
         res.status(502).json({ error: 'Speech engine returned empty audio.' });
         return;
@@ -4198,6 +4649,8 @@ export function createApiApp(): express.Express {
       res.json({
         audioBase64: base64Audio,
         mimeType: 'audio/wav',
+        voiceLabel: voiceProfile.label,
+        voiceBadge: voiceProfile.voiceBadge,
       });
     } catch (err: unknown) {
       const msg = formatCleanApiError(err, 'Speech synthesis failed.');
@@ -4295,11 +4748,13 @@ export function createApiApp(): express.Express {
     const susp = findSuspensionForKey(key);
     const demand = userDemandState.get(key);
     const restUntilMs = demand && demand.restUntil > Date.now() ? demand.restUntil : 0;
+    const guestQuota = getGuestQuotaStatusForReq(req, key);
     res.json({
       suspended: Boolean(susp),
       reason: susp?.reason || '',
       globalAiPaused: globalAiPausedState,
       restUntilMs,
+      guestQuota,
     });
   });
 
@@ -4311,6 +4766,7 @@ export function createApiApp(): express.Express {
     }
 
     const now = Date.now();
+    const today = getUtcDayStamp();
     let activeRests = 0;
     for (const v of userDemandState.values()) {
       if (v.restUntil > now) activeRests += 1;
@@ -4320,11 +4776,17 @@ export function createApiApp(): express.Express {
       .map((u) => {
         const demand = userDemandState.get(u.userKey);
         const susp = findSuspensionForKey(u.userKey);
+        const isGuest = !u.userKey.startsWith('uid:');
+        const qRec = isGuest ? guestDailyQuota.get(u.userKey) : undefined;
+        const dailyUsed = qRec && qRec.day === today ? qRec.used : 0;
         return {
           ...u,
           restUntilMs: demand && demand.restUntil > now ? demand.restUntil : 0,
           suspended: Boolean(susp),
           suspendReason: susp?.reason || '',
+          isGuest,
+          dailyUsed: isGuest ? dailyUsed : u.requestCount,
+          dailyLimit: isGuest ? GUEST_DAILY_LIMIT : null,
         };
       })
       .sort((a, b) => b.misuseFlags - a.misuseFlags || b.rateRestHits - a.rateRestHits || b.lastSeenMs - a.lastSeenMs);
@@ -4333,6 +4795,9 @@ export function createApiApp(): express.Express {
       adminEmail: admin.email,
       serverUptimeSec: Math.floor((now - SERVER_BOOT_MS) / 1000),
       totalAiRequests: totalAiRequestsCounter,
+      totalWebRequests: totalWebRequestsCounter,
+      totalBytesIn: totalServerBytesIn,
+      totalBytesOut: totalServerBytesOut,
       activeRests,
       suspendedCount: suspendedUserKeys.size,
       globalAiPaused: globalAiPausedState,
@@ -4438,7 +4903,11 @@ export function createApiApp(): express.Express {
     }
     userTelemetry.clear();
     userDemandState.clear();
+    guestDailyQuota.clear();
     totalAiRequestsCounter = 0;
+    totalServerBytesIn = 0;
+    totalServerBytesOut = 0;
+    totalWebRequestsCounter = 0;
     res.json({ ok: true });
   });
 

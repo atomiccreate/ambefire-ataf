@@ -75,8 +75,8 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(userId) && isOwner(userId)
         && isValidUserProfile(request.resource.data, userId)
         && request.resource.data.createdAt == request.time
@@ -149,8 +149,8 @@ service cloud.firestore {
             && data.updatedAt is timestamp;
         }
 
-        allow get: if isValidId(userId) && isValidId(chatId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(chatId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && resource.data.ownerUid == request.auth.uid) || isAdmin());
         allow create: if isVerified() && isValidId(userId) && isValidId(chatId) && isOwner(userId)
           && isValidSavedChat(request.resource.data, userId, chatId)
           && request.resource.data.createdAt == request.time
@@ -177,8 +177,8 @@ service cloud.firestore {
               && data.createdAt is timestamp;
           }
 
-          allow get: if isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
-          allow list: if isValidId(userId) && isValidId(chatId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+          allow get: if isValidId(userId) && isValidId(chatId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
+          allow list: if isValidId(userId) && isValidId(chatId) && ((isOwner(userId) && resource.data.ownerUid == request.auth.uid) || isAdmin());
           allow create: if isVerified() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId)
             && isValidSavedChatMessage(request.resource.data, userId, chatId, messageId)
             && request.resource.data.createdAt == request.time
@@ -396,8 +396,8 @@ service cloud.firestore {
           ])
           && data.keys().hasOnly([
             'id', 'reporterUid', 'reporterName', 'sourceArea', 'signalType',
-            'severity', 'summary', 'evidence', 'status', 'adminNote', 'reviewedBy',
-            'createdAt', 'updatedAt'
+            'severity', 'summary', 'evidence', 'ageGroup', 'userQuery', 'aiResponse',
+            'status', 'adminNote', 'reviewedBy', 'createdAt', 'updatedAt'
           ])
           && isValidId(data.id) && data.id == rid
           && isValidId(data.reporterUid)
@@ -410,6 +410,9 @@ service cloud.firestore {
           && data.severity in ['low', 'medium', 'high']
           && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300
           && data.evidence is string && data.evidence.size() <= 600
+          && (!('ageGroup' in data) || (data.ageGroup is string && data.ageGroup.size() <= 60))
+          && (!('userQuery' in data) || (data.userQuery is string && data.userQuery.size() <= 1000))
+          && (!('aiResponse' in data) || (data.aiResponse is string && data.aiResponse.size() <= 1500))
           && data.status in ['pending_review', 'reviewed_safe', 'confirmed_issue', 'dismissed']
           && data.adminNote is string && data.adminNote.size() <= 400
           && data.reviewedBy is string && data.reviewedBy.size() <= 160
@@ -423,6 +426,7 @@ service cloud.firestore {
         && (isAdmin() || resource.data.reporterUid == request.auth.uid);
       allow create: if isVerified() && isValidId(reportId)
         && isValidSecurityReport(request.resource.data, reportId)
+        && request.resource.data.keys().hasAll(['ageGroup', 'userQuery', 'aiResponse'])
         && request.resource.data.reporterUid == request.auth.uid
         && request.resource.data.status == 'pending_review'
         && request.resource.data.adminNote == ''
@@ -526,6 +530,58 @@ service cloud.firestore {
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.updatedAt == request.time;
       allow delete: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // --- Shared Admin Monitor Work Times & Shifts (Strict 3-Admin Access Only) ---
+    match /adminShifts/{shiftId} {
+      function isValidAdminShift(data, sid) {
+        return data.keys().hasAll([
+            'id', 'adminUid', 'adminEmail', 'adminName', 'assignedEmail',
+            'focusArea', 'shiftDate', 'startTime', 'endTime',
+            'durationMinutes', 'status', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'adminUid', 'adminEmail', 'adminName', 'assignedEmail',
+            'focusArea', 'shiftDate', 'startTime', 'endTime',
+            'durationMinutes', 'status', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.id) && data.id == sid
+          && isValidId(data.adminUid)
+          && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160
+          && data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 80
+          && data.assignedEmail is string && data.assignedEmail.size() >= 3 && data.assignedEmail.size() <= 160
+          && data.focusArea in ['atomic_psd', 'ai_telemetry', 'leaderboard', 'full_watch', 'general']
+          && data.shiftDate is string && data.shiftDate.size() == 10 && data.shiftDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 16
+          && data.endTime is string && data.endTime.size() >= 1 && data.endTime.size() <= 16
+          && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 720
+          && data.status in ['scheduled', 'active', 'completed']
+          && data.notes is string && data.notes.size() <= 600
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isAdmin() && isValidId(shiftId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(shiftId)
+        && isValidAdminShift(request.resource.data, shiftId)
+        && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(shiftId)
+        && isValidAdminShift(request.resource.data, shiftId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.adminUid == resource.data.adminUid
+        && request.resource.data.adminEmail == resource.data.adminEmail
+        && request.resource.data.adminName == resource.data.adminName
+        && request.resource.data.assignedEmail == resource.data.assignedEmail
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'focusArea', 'shiftDate', 'startTime', 'endTime',
+          'durationMinutes', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(shiftId);
     }
   }
 }

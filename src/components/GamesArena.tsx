@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Chess, Square } from 'chess.js';
-import { Trophy, RotateCcw, Volume2, VolumeX, ShieldAlert, ArrowUpDown, Flag, Handshake, Clock, Flame, Medal } from 'lucide-react';
+import { Trophy, RotateCcw, Volume2, VolumeX, ShieldAlert, ArrowUpDown, Flag, Handshake, Clock, Flame, Medal, Square as StopIcon, Headphones } from 'lucide-react';
 import {
   AccountMode,
   AiMood,
@@ -15,6 +15,8 @@ import {
 } from '../types';
 import { getLanguageOption, getTranslations } from '../i18n';
 import { MascotAvatar, VenexThunderboltLogo } from './Branding';
+import { getThemeVoiceProfile, pickBrowserVoiceForLanguage } from '../themeVoices';
+import { getAiUserHeaders } from '../utils/userRateKey';
 import { ChessPieceKey, ChessPieceSvg } from './ChessPieces';
 import { BattleshipGame } from './BattleshipGame';
 import { CheckersGame } from './CheckersReversiGames';
@@ -473,6 +475,91 @@ export function GamesArena({
       (gameType === 'connect4' && !childControls.allowConnectFour) ||
       childControls.minutesUsedToday >= childControls.dailyLimitMinutes);
 
+  const [autoVoiceBanter, setAutoVoiceBanter] = useState(false);
+  const [speakingBanter, setSpeakingBanter] = useState(false);
+  const autoVoiceBanterRef = useRef(false);
+  const banterAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceProfile = useMemo(
+    () => getThemeVoiceProfile(theme.id, mode),
+    [theme.id, mode]
+  );
+
+  useEffect(() => {
+    autoVoiceBanterRef.current = autoVoiceBanter;
+  }, [autoVoiceBanter]);
+
+  const stopBanterSpeech = useCallback(() => {
+    if (banterAudioRef.current) {
+      banterAudioRef.current.pause();
+      banterAudioRef.current = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingBanter(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopBanterSpeech();
+    };
+  }, [stopBanterSpeech]);
+
+  const speakBanterLine = useCallback(
+    async (lineText: string) => {
+      const clean = lineText.trim();
+      if (!clean) return;
+      stopBanterSpeech();
+      setSpeakingBanter(true);
+      try {
+        const res = await fetch('/api/ai/tts', {
+          method: 'POST',
+          headers: getAiUserHeaders(currentUserUid),
+          body: JSON.stringify({
+            text: clean,
+            mode,
+            themeId: theme.id,
+            language: langOpt.aiLanguageName,
+            locale: langOpt.locale,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.audioBase64 === 'string' && data.audioBase64) {
+            const audio = new Audio(
+              `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
+            );
+            banterAudioRef.current = audio;
+            audio.onended = () => setSpeakingBanter(false);
+            audio.onerror = () => setSpeakingBanter(false);
+            await audio.play();
+            return;
+          }
+        }
+        throw new Error('fallback');
+      } catch {
+        if ('speechSynthesis' in window) {
+          const utter = new SpeechSynthesisUtterance(clean);
+          utter.lang = langOpt.locale;
+          utter.pitch = voiceProfile.fallbackPitch;
+          utter.rate = voiceProfile.fallbackRate;
+          const picked = pickBrowserVoiceForLanguage(
+            window.speechSynthesis.getVoices(),
+            langOpt.locale,
+            voiceProfile
+          );
+          if (picked) utter.voice = picked;
+          utter.onend = () => setSpeakingBanter(false);
+          utter.onerror = () => setSpeakingBanter(false);
+          window.speechSynthesis.speak(utter);
+        } else {
+          setSpeakingBanter(false);
+        }
+      }
+    },
+    [currentUserUid, langOpt.aiLanguageName, langOpt.locale, mode, stopBanterSpeech, theme.id, voiceProfile]
+  );
+
   const fetchAiBanter = useCallback(
     async (event: string, boardSummary = '') => {
       try {
@@ -494,13 +581,16 @@ export function GamesArena({
           if (data.line) {
             banterTouchedRef.current = true;
             setBanter(data.line);
+            if (autoVoiceBanterRef.current) {
+              void speakBanterLine(data.line);
+            }
           }
         }
       } catch {
         // non-blocking
       }
     },
-    [gameType, level, mode, theme.name, langOpt.aiLanguageName]
+    [gameType, level, mode, theme.name, langOpt.aiLanguageName, speakBanterLine]
   );
 
   const handleStatusUpdate = useCallback((text: string) => {
@@ -1526,9 +1616,48 @@ export function GamesArena({
                   ) : (
                     <VenexThunderboltLogo className="w-10 h-10" mood={opponentMood} />
                   )}
-                  <div>
-                    <h3 className="text-sm font-bold font-display">{gt.venexCorner}</h3>
-                    <p className={`text-xs ${theme.textSecondary}`}>{gt.opponentCommentary}</p>
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold font-display truncate">{gt.venexCorner}</h3>
+                      <p className={`text-xs ${theme.textSecondary} truncate`}>
+                        {voiceProfile.label} · {voiceProfile.voiceBadge}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (speakingBanter) {
+                            stopBanterSpeech();
+                          } else {
+                            void speakBanterLine(banter);
+                          }
+                        }}
+                        title={`Listen (${voiceProfile.label})`}
+                        className={`p-1.5 rounded-md border ${theme.border} ${theme.bgSubtle} ${
+                          speakingBanter ? theme.accentText : theme.textSecondary
+                        } hover:opacity-100`}
+                      >
+                        {speakingBanter ? <StopIcon className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !autoVoiceBanter;
+                          setAutoVoiceBanter(next);
+                          if (!next) stopBanterSpeech();
+                        }}
+                        title="Auto-speak opponent commentary"
+                        className={`px-2 py-1 text-[11px] font-semibold rounded-md border inline-flex items-center gap-1 ${
+                          autoVoiceBanter
+                            ? `${theme.accentBg} text-white border-transparent`
+                            : `${theme.border} ${theme.bgSubtle} ${theme.textSecondary}`
+                        }`}
+                      >
+                        <Headphones className="w-3 h-3" />
+                        <span>{autoVoiceBanter ? 'Auto' : 'Voice'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

@@ -171,3 +171,57 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ATAF Core Theme Atmospheric Fire & Hearth Lighting */
+[data-ataf-theme="amberfire"] {
+  background-image:
+    radial-gradient(ellipse 80% 48% at 50% -8%, rgba(249, 115, 22, 0.22), transparent 68%),
+    radial-gradient(circle at 14% 24%, rgba(245, 158, 11, 0.12), transparent 44%),
+    radial-gradient(circle at 86% 84%, rgba(220, 38, 38, 0.14), transparent 48%);
+  background-attachment: fixed;
+}
+
+[data-ataf-theme="crimson-steel"] {
+  background-image:
+    radial-gradient(ellipse 82% 48% at 50% -8%, rgba(239, 68, 68, 0.24), transparent 68%),
+    radial-gradient(circle at 16% 26%, rgba(249, 115, 22, 0.13), transparent 44%),
+    radial-gradient(circle at 84% 82%, rgba(185, 28, 28, 0.16), transparent 48%);
+  background-attachment: fixed;
+}
+
+[data-ataf-theme="amber-parchment"] {
+  background-image:
+    radial-gradient(ellipse 85% 44% at 50% -6%, rgba(245, 158, 11, 0.16), transparent 68%),
+    radial-gradient(circle at 12% 28%, rgba(234, 88, 12, 0.08), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(251, 191, 36, 0.11), transparent 48%);
+  background-attachment: fixed;
+}
+
+[data-ataf-theme="executive-slate"] {
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% -6%, rgba(234, 88, 12, 0.11), transparent 66%),
+    radial-gradient(circle at 15% 30%, rgba(245, 158, 11, 0.07), transparent 45%),
+    radial-gradient(circle at 86% 85%, rgba(194, 65, 12, 0.07), transparent 48%);
+  background-attachment: fixed;
+}
+
+[data-ataf-theme="amberfire"] .ataf-fire-header,
+[data-ataf-theme="crimson-steel"] .ataf-fire-header {
+  box-shadow: 0 1px 0 rgba(249, 115, 22, 0.25), 0 12px 32px -18px rgba(249, 115, 22, 0.45);
+}
+
+[data-ataf-theme="amber-parchment"] .ataf-fire-header,
+[data-ataf-theme="executive-slate"] .ataf-fire-header {
+  box-shadow: 0 1px 0 rgba(217, 119, 6, 0.18), 0 10px 26px -18px rgba(234, 88, 12, 0.26);
+}
+
+[data-ataf-theme="amberfire"] .ataf-fire-panel,
+[data-ataf-theme="crimson-steel"] .ataf-fire-panel {
+  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.12), 0 10px 28px -18px rgba(234, 88, 12, 0.35);
+}
+
+[data-ataf-theme="amber-parchment"] .ataf-fire-panel,
+[data-ataf-theme="executive-slate"] .ataf-fire-panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px -16px rgba(217, 119, 6, 0.22);
+}
+

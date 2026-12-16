@@ -36,6 +36,9 @@ import {
   AccountMode,
   AdminChatMessage,
   AdminChatTag,
+  AdminShiftFocusArea,
+  AdminShiftRecord,
+  AdminShiftStatus,
   AtafActionRecord,
   AtomicPsdReport,
   AtomicPsdSeverity,
@@ -856,6 +859,9 @@ export async function createAtomicPsdReport(
     severity: AtomicPsdSeverity;
     summary: string;
     evidence?: string;
+    ageGroup?: string;
+    userQuery?: string;
+    aiResponse?: string;
   }
 ): Promise<AtomicPsdReport> {
   const reportId = `psd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -867,6 +873,9 @@ export async function createAtomicPsdReport(
     300
   );
   const safeEvidence = (input.evidence || '').trim().slice(0, 600);
+  const safeAgeGroup = (input.ageGroup || 'Unknown').trim().slice(0, 60) || 'Unknown';
+  const safeUserQuery = (input.userQuery || '').trim().slice(0, 1000);
+  const safeAiResponse = (input.aiResponse || '').trim().slice(0, 1500);
   const nowMs = Date.now();
 
   const localRecord: AtomicPsdReport = {
@@ -878,6 +887,9 @@ export async function createAtomicPsdReport(
     severity: input.severity,
     summary: safeSummary,
     evidence: safeEvidence,
+    ageGroup: safeAgeGroup,
+    userQuery: safeUserQuery,
+    aiResponse: safeAiResponse,
     status: 'pending_review',
     adminNote: '',
     reviewedBy: '',
@@ -900,6 +912,9 @@ export async function createAtomicPsdReport(
       severity: input.severity,
       summary: safeSummary,
       evidence: safeEvidence,
+      ageGroup: safeAgeGroup,
+      userQuery: safeUserQuery,
+      aiResponse: safeAiResponse,
       status: 'pending_review',
       adminNote: '',
       reviewedBy: '',
@@ -930,6 +945,9 @@ function mapSecurityReportDoc(
     severity: (data.severity as AtomicPsdSeverity) || 'low',
     summary: typeof data.summary === 'string' ? data.summary : '',
     evidence: typeof data.evidence === 'string' ? data.evidence : '',
+    ageGroup: typeof data.ageGroup === 'string' && data.ageGroup ? data.ageGroup : 'Unknown',
+    userQuery: typeof data.userQuery === 'string' ? data.userQuery : '',
+    aiResponse: typeof data.aiResponse === 'string' ? data.aiResponse : '',
     status: (data.status as AtomicPsdStatus) || 'pending_review',
     adminNote: typeof data.adminNote === 'string' ? data.adminNote : '',
     reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : '',
@@ -1304,4 +1322,298 @@ export async function deleteLeaderboardEntryAdmin(userId: string): Promise<void>
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// --- Shared Admin Monitor Work Times & Shifts ---
+
+export function subscribeAdminShifts(
+  onChange: (shifts: AdminShiftRecord[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    return () => {};
+  }
+  const path = 'adminShifts';
+  const q = query(collection(db, path), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: AdminShiftRecord[] = snap.docs
+        .map((d): AdminShiftRecord => {
+          const data = d.data() as Record<string, unknown>;
+          const createdAt = data.createdAt as { toMillis?: () => number } | undefined;
+          const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+          const focusRaw = data.focusArea;
+          const focusArea: AdminShiftFocusArea =
+            focusRaw === 'atomic_psd' ||
+            focusRaw === 'ai_telemetry' ||
+            focusRaw === 'leaderboard' ||
+            focusRaw === 'full_watch'
+              ? focusRaw
+              : 'general';
+          const statusRaw = data.status;
+          const status: AdminShiftStatus =
+            statusRaw === 'active' || statusRaw === 'completed'
+              ? statusRaw
+              : 'scheduled';
+          return {
+            id: (typeof data.id === 'string' && data.id) || d.id,
+            adminUid: typeof data.adminUid === 'string' ? data.adminUid : '',
+            adminEmail: typeof data.adminEmail === 'string' ? data.adminEmail : '',
+            adminName: typeof data.adminName === 'string' ? data.adminName : 'Admin',
+            assignedEmail:
+              typeof data.assignedEmail === 'string'
+                ? data.assignedEmail
+                : typeof data.adminEmail === 'string'
+                ? data.adminEmail
+                : '',
+            focusArea,
+            shiftDate: typeof data.shiftDate === 'string' ? data.shiftDate : '',
+            startTime: typeof data.startTime === 'string' ? data.startTime : '09:00',
+            endTime: typeof data.endTime === 'string' ? data.endTime : '11:00',
+            durationMinutes:
+              typeof data.durationMinutes === 'number' ? data.durationMinutes : 60,
+            status,
+            notes: typeof data.notes === 'string' ? data.notes : '',
+            createdAtMs: createdAt?.toMillis?.() ?? Date.now(),
+            updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+          };
+        })
+        .sort((a, b) => {
+          const rank = (s: AdminShiftStatus) => (s === 'active' ? 0 : s === 'scheduled' ? 1 : 2);
+          return rank(a.status) - rank(b.status) || b.updatedAtMs - a.updatedAtMs;
+        });
+      onChange(list);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function createAdminShift(input: {
+  assignedEmail: string;
+  adminName: string;
+  focusArea: AdminShiftFocusArea;
+  shiftDate: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  status?: AdminShiftStatus;
+  notes?: string;
+}): Promise<string> {
+  if (!isAtomicPsdAdmin(auth.currentUser) || !auth.currentUser) {
+    throw new Error('Verified admin account required.');
+  }
+  const shiftId = `shift_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `adminShifts/${shiftId}`;
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(input.shiftDate.trim())
+    ? input.shiftDate.trim()
+    : new Date().toISOString().slice(0, 10);
+  const clampedMins = Math.max(1, Math.min(720, Math.round(input.durationMinutes || 60)));
+  try {
+    await setDoc(doc(db, 'adminShifts', shiftId), {
+      id: shiftId,
+      adminUid: auth.currentUser.uid,
+      adminEmail: (auth.currentUser.email || ATOMIC_PSD_ADMIN_EMAIL).slice(0, 160),
+      adminName: (input.adminName || 'Admin').trim().slice(0, 80) || 'Admin',
+      assignedEmail:
+        (input.assignedEmail || auth.currentUser.email || ATOMIC_PSD_ADMIN_EMAIL)
+          .trim()
+          .slice(0, 160) || ATOMIC_PSD_ADMIN_EMAIL,
+      focusArea: input.focusArea,
+      shiftDate: validDate,
+      startTime: (input.startTime || '09:00').trim().slice(0, 16) || '09:00',
+      endTime: (input.endTime || '10:00').trim().slice(0, 16) || '10:00',
+      durationMinutes: clampedMins,
+      status: input.status || 'scheduled',
+      notes: (input.notes || '').trim().slice(0, 600),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return shiftId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    return shiftId;
+  }
+}
+
+export async function updateAdminShiftStatus(
+  shiftId: string,
+  status: AdminShiftStatus,
+  notes?: string
+): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser) || !auth.currentUser) {
+    throw new Error('Verified admin account required.');
+  }
+  const safeId = sanitizeId(shiftId);
+  const path = `adminShifts/${safeId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      status,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof notes === 'string') {
+      payload.notes = notes.trim().slice(0, 600);
+    }
+    await updateDoc(doc(db, 'adminShifts', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAdminShift(shiftId: string): Promise<void> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    throw new Error('Verified admin account required.');
+  }
+  const safeId = sanitizeId(shiftId);
+  const path = `adminShifts/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'adminShifts', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface AdminUserChatSnippet {
+  chatId: string;
+  title: string;
+  mode: string;
+  updatedAtMs: number;
+  recentTurns: Array<{ role: 'user' | 'model'; text: string; timestamp: string }>;
+}
+
+export interface AdminUserHistorySnapshot {
+  uid: string;
+  displayName: string;
+  email: string;
+  ageGroup: string;
+  accountMode: string;
+  gamesPlayed: number;
+  gamesWon: number;
+  roastsGenerated: number;
+  chats: AdminUserChatSnippet[];
+}
+
+function computeAgeGroupFromBirthDate(birthDate: string, accountMode: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((birthDate || '').trim());
+  if (!m) return accountMode === 'child' ? 'Child (Under 13)' : accountMode === 'work' ? 'Adult (Work 18+)' : 'Adult (18+)';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const now = new Date();
+  let age = now.getFullYear() - y;
+  const dm = now.getMonth() + 1 - mo;
+  if (dm < 0 || (dm === 0 && now.getDate() < d)) age -= 1;
+  if (age < 13) return `Child (Under 13 · Age ${Math.max(0, age)})`;
+  if (age < 18) return `Teen (13-17 · Age ${age})`;
+  if (accountMode === 'work') return `Adult (Work 18+ · Age ${age})`;
+  return `Adult (18+ · Age ${age})`;
+}
+
+export async function loadAdminUsersAndRecentHistory(options?: {
+  target?: string;
+  all?: boolean;
+  random?: boolean;
+  maxUsers?: number;
+}): Promise<AdminUserHistorySnapshot[]> {
+  if (!isAtomicPsdAdmin(auth.currentUser)) {
+    return [];
+  }
+  const usersSnap = await getDocs(query(collection(db, 'users'), limit(40)));
+  const profiles: AdminUserHistorySnapshot[] = [];
+
+  for (const docSnap of usersSnap.docs) {
+    const data = docSnap.data() as Record<string, unknown>;
+    const uid = typeof data.uid === 'string' && data.uid ? data.uid : docSnap.id;
+    const displayName = typeof data.displayName === 'string' ? data.displayName : 'User';
+    const email = typeof data.email === 'string' ? data.email : '';
+    const accountMode = typeof data.accountMode === 'string' ? data.accountMode : 'adult';
+    const birthDate = typeof data.birthDate === 'string' ? data.birthDate : '';
+    profiles.push({
+      uid,
+      displayName,
+      email,
+      ageGroup: computeAgeGroupFromBirthDate(birthDate, accountMode),
+      accountMode,
+      gamesPlayed: typeof data.gamesPlayed === 'number' ? data.gamesPlayed : 0,
+      gamesWon: typeof data.gamesWon === 'number' ? data.gamesWon : 0,
+      roastsGenerated: typeof data.roastsGenerated === 'number' ? data.roastsGenerated : 0,
+      chats: [],
+    });
+  }
+
+  let selected = profiles;
+  const targetClean = (options?.target || '').trim().toLowerCase().replace(/^uid:/, '');
+  if (targetClean && !options?.all) {
+    selected = profiles.filter((p) => {
+      const emailHandle = p.email.split('@')[0]?.toLowerCase() || '';
+      return (
+        p.uid.toLowerCase() === targetClean ||
+        p.uid.toLowerCase().includes(targetClean) ||
+        p.displayName.toLowerCase().includes(targetClean) ||
+        p.email.toLowerCase().includes(targetClean) ||
+        (emailHandle && emailHandle.includes(targetClean))
+      );
+    });
+  } else if (options?.random) {
+    selected = [...profiles];
+    for (let i = selected.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [selected[i], selected[j]] = [selected[j], selected[i]];
+    }
+  }
+
+  const maxUsers = Math.max(1, Math.min(12, options?.maxUsers ?? (options?.all ? 8 : 4)));
+  const finalSelection = selected.slice(0, maxUsers);
+
+  await Promise.all(
+    finalSelection.map(async (prof) => {
+      try {
+        const chatsSnap = await getDocs(
+          query(collection(db, 'users', prof.uid, 'chats'), limit(4))
+        );
+        const loadedChats: AdminUserChatSnippet[] = [];
+        for (const cDoc of chatsSnap.docs) {
+          const cData = cDoc.data() as Record<string, unknown>;
+          const updatedAt = cData.updatedAt as { toMillis?: () => number } | undefined;
+          let recentTurns: Array<{ role: 'user' | 'model'; text: string; timestamp: string }> = [];
+          try {
+            const msgsSnap = await getDocs(
+              query(collection(db, 'users', prof.uid, 'chats', cDoc.id, 'messages'), limit(8))
+            );
+            recentTurns = msgsSnap.docs
+              .map((mDoc) => {
+                const mData = mDoc.data() as Record<string, unknown>;
+                const mCreated = mData.createdAt as { toMillis?: () => number } | undefined;
+                return {
+                  role: (mData.role === 'user' ? 'user' : 'model') as 'user' | 'model',
+                  text: typeof mData.text === 'string' ? mData.text : '',
+                  timestamp: typeof mData.timestamp === 'string' ? mData.timestamp : '',
+                  createdMs: mCreated?.toMillis?.() ?? 0,
+                };
+              })
+              .sort((a, b) => b.createdMs - a.createdMs)
+              .slice(0, 4)
+              .map(({ role, text, timestamp }) => ({ role, text, timestamp }));
+          } catch {
+            // ignore inaccessible chat subcollection
+          }
+          loadedChats.push({
+            chatId: cDoc.id,
+            title: typeof cData.title === 'string' ? cData.title : 'Chat',
+            mode: typeof cData.mode === 'string' ? cData.mode : 'adult',
+            updatedAtMs: updatedAt?.toMillis?.() ?? 0,
+            recentTurns,
+          });
+        }
+        prof.chats = loadedChats.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      } catch {
+        // ignore user with no readable chats
+      }
+    })
+  );
+
+  return finalSelection;
+}
+
 

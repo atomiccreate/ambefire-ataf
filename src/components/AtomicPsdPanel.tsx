@@ -364,6 +364,11 @@ export function AtomicPsdPanel({
                       <span className={`text-[11px] ${theme.textSecondary}`}>
                         · {psd.areas[rep.sourceArea]}
                       </span>
+                      {rep.ageGroup && (
+                        <span className={`px-2 py-0.5 rounded border ${theme.border} ${theme.bgSurface} font-mono text-[10px] font-semibold`}>
+                          {rep.ageGroup}
+                        </span>
+                      )}
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusBadgeClass(
@@ -375,6 +380,20 @@ export function AtomicPsdPanel({
                   </div>
 
                   <p className="leading-relaxed font-medium">{rep.summary}</p>
+
+                  {rep.userQuery && (
+                    <div className={`p-2 rounded border ${theme.border} ${theme.bgSurface} text-[11px] break-words`}>
+                      <span className={`font-semibold ${theme.textSecondary}`}>User Query: </span>
+                      {rep.userQuery}
+                    </div>
+                  )}
+
+                  {rep.aiResponse && (
+                    <div className={`p-2 rounded border ${theme.border} ${theme.bgSurface} text-[11px] break-words`}>
+                      <span className={`font-semibold ${theme.textSecondary}`}>AI Response: </span>
+                      {rep.aiResponse}
+                    </div>
+                  )}
 
                   {rep.evidence && (
                     <div

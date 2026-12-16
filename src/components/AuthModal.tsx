@@ -25,6 +25,7 @@ import {
 import { getTranslations } from '../i18n';
 import { evaluatePasswordStrength } from '../utils/atomicPsd';
 import { MascotAvatar, AtafBrandMark, VenexThunderboltLogo } from './Branding';
+import { APP_RELEASE_LABEL } from '../release';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -229,12 +230,16 @@ export function AuthModal({
             )}
             <div className="min-w-0">
               {entryMode && (
-                <div className="flex items-center gap-2 mb-0.5">
+                <div className="flex flex-wrap items-center gap-2 mb-0.5">
                   <span className="text-sm font-extrabold font-display tracking-tight">
                     Amberfire
                   </span>
                   <span className={`text-xs ${theme.textSecondary}`}>{t.app.by}</span>
                   <AtafBrandMark size="sm" />
+                  <span className={`text-xs ${theme.textSecondary}`} aria-hidden="true">·</span>
+                  <span className={`text-xs font-mono font-semibold ${theme.accentText}`}>
+                    {APP_RELEASE_LABEL}
+                  </span>
                 </div>
               )}
               <h2 className="text-lg font-bold font-display">{t.auth.title}</h2>
