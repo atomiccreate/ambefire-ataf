@@ -1598,7 +1598,7 @@ export function ChatPanel({
       setInput('/summarize');
       void sendMessage('/summarize');
     } else if (cmd === '/chatterchap') {
-      setInput('your_username text ATAF on ChatterChap ');
+      setInput('Text ATAF ');
     } else if (cmd === '/janisland') {
       setInput(t.connect.quickCmds.janisland);
     } else {
@@ -1752,6 +1752,8 @@ export function ChatPanel({
                           ? t.chat.readyToSend
                           : act.status === 'synced_read'
                           ? t.chat.synced
+                          : act.status === 'contact_not_found'
+                          ? t.chat.contactNotFound
                           : t.chat.needsSync;
                       const statusCls =
                         act.status === 'sent_live' || act.status === 'synced_read'

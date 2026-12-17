@@ -256,6 +256,7 @@ export interface UiTranslations {
     readyToSend: string;
     synced: string;
     needsSync: string;
+    contactNotFound: string;
     fromLabel: string;
     toLabel: string;
     openApp: (appName: string) => string;
@@ -1222,6 +1223,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     readyToSend: 'Ready to Send',
     synced: 'Synced',
     needsSync: 'Needs Sync',
+    contactNotFound: 'Contact Not Found',
     fromLabel: 'From:',
     toLabel: 'To:',
     openApp: (appName) => `Open ${appName}`,
@@ -1905,7 +1907,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
   connect: {
     title: 'ATAF Connect & Website Links',
     subtitle:
-      'Link Amberfire to ChatterChap, Janisland, Atomic Typing, or any website. Save contacts, synced ranks, and Bridge API URLs so cross-app commands run automatically.',
+      'Link your account to ChatterChap, Janisland, or Atomic Typing over Wi-Fi—no Bridge URL required. Save contacts once and just name who to text like Siri.',
     cloudSynced: 'Cloud Synced',
     savedLocally: 'Saved Locally',
     addWebsite: 'Add Website',
@@ -1927,7 +1929,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
       typing: 'Typing / Learning',
     },
     contactsOpt: 'Contacts (comma separated, optional)',
-    bridgeOpt: 'Optional Bridge API URL (only if site hosts /api/amber-bridge)',
+    bridgeOpt: 'Optional Bridge API URL (not required)',
     connectBtn: 'Connect Website',
     connected: 'Connected',
     paused: 'Paused',
@@ -1938,18 +1940,18 @@ export const EN_TRANSLATIONS: UiTranslations = {
     typingStatsLabel: 'Typing Stats:',
     profileNoteLabel: 'Profile Note:',
     notSyncedYet: 'Not set',
-    ready: 'Web Sync + Launch',
+    ready: 'Wi-Fi Sync + Launch',
     bridgeUrlLabel: 'Sync Mode:',
-    syncedLabel: 'Webhook',
-    notSet: 'Live Web + Launch',
-    yourUsernameLabel: 'Your Username (starts ChatterChap texts)',
+    syncedLabel: 'Wi-Fi Linked',
+    notSet: 'Wi-Fi Sync + Launch',
+    yourUsernameLabel: 'Your ChatterChap Username',
     yourHandleLabel: 'Your Handle / Player Name',
-    textersLabel: 'Texters by Username (comma separated)',
+    textersLabel: 'Saved Contacts by Username (comma separated)',
     contactsFieldLabel: 'Contacts (comma separated)',
     syncedRankLabel: 'Synced Champion Rank & Stats',
     syncedWpmLabel: 'Synced WPM, Accuracy & Lesson',
     syncedNoteLabel: 'Synced Profile Note / Status',
-    liveBridgeLabel: 'Optional Bridge Webhook URL',
+    liveBridgeLabel: 'Advanced Webhook URL (Optional — Not Required)',
     useDefaultBridge: 'Fill /api/amber-bridge',
     saveSync: 'Save & Sync',
     syncing: 'Saving...',
@@ -1962,7 +1964,7 @@ export const EN_TRANSLATIONS: UiTranslations = {
     hideBridgeSpec: 'Hide Webhook Spec',
     showBridgeSpec: 'Optional Bridge Webhook Format',
     bridgeSpecDesc:
-      'Optional: If an ATAF site hosts a POST /api/amber-bridge webhook, Amberfire calls it automatically. Otherwise, Amberfire reads public site pages and builds instant one-click launch links:',
+      'Optional (not required): If a custom site hosts a POST /api/amber-bridge webhook, Amberfire can call it. Otherwise Wi-Fi account linking and saved contacts work automatically:',
     emptyActions:
       'No cross-site actions yet. Use the Quick Action Runner above or ask Amberfire in Chat.',
     fromLabel: 'From:',

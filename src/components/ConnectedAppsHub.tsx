@@ -17,6 +17,8 @@ import {
   Sparkles,
   Trash2,
   Trophy,
+  UserPlus,
+  Wifi,
   X,
 } from 'lucide-react';
 import { AppLanguage, AtafActionRecord, ConnectedAtafApp, ThemeDefinition } from '../types';
@@ -95,6 +97,23 @@ export function ConnectedAppsHub({
   const [formError, setFormError] = useState('');
   const [showBridgeSpec, setShowBridgeSpec] = useState(false);
 
+  // ChatterChap Wi-Fi quick link & contact manager
+  const chatterApp = apps.find((a) => a.id === 'chatterchap');
+  const [wifiUsername, setWifiUsername] = useState<string>(
+    () => chatterApp?.userHandle || defaultHandle || ''
+  );
+  const [newContactName, setNewContactName] = useState<string>('');
+  const [wifiSyncing, setWifiSyncing] = useState<boolean>(false);
+  const [wifiStatusNote, setWifiStatusNote] = useState<string>('');
+
+  useEffect(() => {
+    if (chatterApp?.userHandle && !wifiUsername) {
+      setWifiUsername(chatterApp.userHandle);
+    } else if (!wifiUsername && defaultHandle) {
+      setWifiUsername(defaultHandle);
+    }
+  }, [chatterApp?.userHandle, defaultHandle, wifiUsername]);
+
   // Quick Action Runner state
   const [selectedAppId, setSelectedAppId] = useState<string>(() => apps[0]?.id || 'chatterchap');
   const selectedRunnerApp = apps.find((a) => a.id === selectedAppId) || apps[0];
@@ -157,6 +176,11 @@ export function ConnectedAppsHub({
         return {
           label: t.chat.synced,
           cls: 'border-emerald-500/40 text-emerald-400',
+        };
+      case 'contact_not_found':
+        return {
+          label: t.chat.contactNotFound,
+          cls: 'border-rose-500/40 text-rose-400',
         };
       default:
         return {
@@ -440,12 +464,77 @@ export function ConnectedAppsHub({
     return `Read and summarize ${app.name} (${app.url})`;
   };
 
+  const handleWifiLinkChatterChap = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!chatterApp || wifiSyncing) return;
+    setWifiSyncing(true);
+    setWifiStatusNote('');
+    const cleanUser = wifiUsername.trim().replace(/^@/, '').slice(0, 80);
+    const updated: ConnectedAtafApp = {
+      ...chatterApp,
+      connected: true,
+      userHandle: cleanUser,
+      contacts: chatterApp.contacts.length > 0 ? chatterApp.contacts : ['ATAF'],
+    };
+    try {
+      await onSaveApp(updated);
+      setDrafts((prev) => ({ ...prev, [chatterApp.id]: updated }));
+      if (cleanUser) setRunnerSender(cleanUser);
+      await silentProbeApp(updated);
+      setWifiStatusNote(
+        cleanUser
+          ? `Linked @${cleanUser} over Wi-Fi — just say "Text <contact>" in chat!`
+          : 'Linked over Wi-Fi — add contacts below and say "Text <contact>" in chat!'
+      );
+    } catch {
+      setWifiStatusNote('Could not save Wi-Fi link settings.');
+    } finally {
+      setWifiSyncing(false);
+    }
+  };
+
+  const handleAddChatterContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatterApp) return;
+    const clean = newContactName.trim().slice(0, 80);
+    if (!clean) return;
+    const exists = chatterApp.contacts.some(
+      (c) => c.replace(/^@/, '').toLowerCase() === clean.replace(/^@/, '').toLowerCase()
+    );
+    if (exists) {
+      setNewContactName('');
+      return;
+    }
+    const nextContacts = [...chatterApp.contacts, clean].slice(0, 25);
+    const updated: ConnectedAtafApp = {
+      ...chatterApp,
+      connected: true,
+      contacts: nextContacts,
+    };
+    setNewContactName('');
+    await onSaveApp(updated);
+    setDrafts((prev) => ({ ...prev, [chatterApp.id]: updated }));
+    setContactsInputMap((prev) => ({ ...prev, [chatterApp.id]: nextContacts.join(', ') }));
+  };
+
+  const handleRemoveChatterContact = async (contactToRemove: string) => {
+    if (!chatterApp) return;
+    const nextContacts = chatterApp.contacts.filter((c) => c !== contactToRemove);
+    const updated: ConnectedAtafApp = {
+      ...chatterApp,
+      contacts: nextContacts,
+    };
+    await onSaveApp(updated);
+    setDrafts((prev) => ({ ...prev, [chatterApp.id]: updated }));
+    setContactsInputMap((prev) => ({ ...prev, [chatterApp.id]: nextContacts.join(', ') }));
+  };
+
   const buildChatPromptForRunner = (): string => {
     if (!selectedRunnerApp) return '';
     const sender = runnerSender.trim() || selectedRunnerApp.userHandle || 'guest';
     const recipient = runnerRecipient.trim() || selectedRunnerApp.contacts[0] || 'ATAF';
     if (runnerAction === 'send_message') {
-      return `${sender} text ${recipient} in ${selectedRunnerApp.name} ${runnerMessage.trim() || 'Hey!'}`;
+      return `Text ${recipient} ${runnerMessage.trim() || 'Hey!'}`;
     }
     if (runnerAction === 'check_rank') {
       return `Check rank of ${sender} in ${selectedRunnerApp.name}${runnerQuery.trim() ? ` — ${runnerQuery.trim()}` : ''}`;
@@ -528,7 +617,7 @@ export function ConnectedAppsHub({
                 </span>
               </div>
               <p className={`text-xs ${theme.textSecondary} mt-0.5`}>
-                Featured ATAF apps ready first, plus any website you want to add—hit Sync to App once with zero interruptions.
+                Link your ChatterChap account over Wi-Fi with zero Bridge URL setup—just name contacts in chat like Siri.
               </p>
             </div>
           </div>
@@ -557,6 +646,118 @@ export function ConnectedAppsHub({
           </button>
         </div>
       </section>
+
+      {/* Easy ChatterChap Wi-Fi Account Link & Siri-Style Contacts */}
+      {chatterApp && (
+        <section className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className={`w-9 h-9 rounded-lg ${theme.bgSubtle} border ${theme.border} flex items-center justify-center shrink-0`}>
+                <Wifi className={`w-4 h-4 ${chatterApp.connected ? 'text-emerald-400' : theme.accentText}`} />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold font-display">ChatterChap Wi-Fi Account &amp; Contacts</h3>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                      chatterApp.connected
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        : `${theme.border} ${theme.textSecondary}`
+                    }`}
+                  >
+                    {chatterApp.connected ? 'Linked via Wi-Fi · No Bridge URL Needed' : 'Paused'}
+                  </span>
+                </div>
+                <p className={`text-xs ${theme.textSecondary} mt-0.5`}>
+                  Save your username and contacts once—then say &ldquo;Text ATAF hey!&rdquo; in chat. Unknown names automatically reply &ldquo;Contact not found&rdquo; like Siri.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <form onSubmit={(e) => void handleWifiLinkChatterChap(e)} className="space-y-2">
+              <label className="block text-xs font-semibold">
+                <span className={theme.textSecondary}>Your ChatterChap Username</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={wifiUsername}
+                  onChange={(e) => setWifiUsername(e.target.value)}
+                  placeholder="your_username"
+                  className={`flex-1 px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs`}
+                />
+                <button
+                  type="submit"
+                  disabled={wifiSyncing}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold ${theme.accentBg} ${theme.accentHover} text-white inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50`}
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>{wifiSyncing ? 'Linking...' : 'Link via Wi-Fi'}</span>
+                </button>
+              </div>
+              {wifiStatusNote && (
+                <p className="text-[11px] text-emerald-400 font-medium">{wifiStatusNote}</p>
+              )}
+            </form>
+
+            <div className="space-y-2">
+              <form onSubmit={(e) => void handleAddChatterContact(e)} className="space-y-2">
+                <label className="block text-xs font-semibold">
+                  <span className={theme.textSecondary}>
+                    Saved Contacts ({chatterApp.contacts.length})
+                  </span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={newContactName}
+                    onChange={(e) => setNewContactName(e.target.value)}
+                    placeholder="Add contact name (e.g. Alex, Maya)"
+                    className={`flex-1 px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} text-xs`}
+                  />
+                  <button
+                    type="submit"
+                    className={`px-3.5 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap`}
+                  >
+                    <UserPlus className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                    <span>Add Contact</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {chatterApp.contacts.length === 0 ? (
+                  <span className={`text-[11px] ${theme.textSecondary}`}>
+                    No contacts saved yet — texting any name will say &ldquo;Contact not found&rdquo;.
+                  </span>
+                ) : (
+                  chatterApp.contacts.map((contact) => (
+                    <span
+                      key={contact}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border ${theme.border} ${theme.bgSubtle} text-xs font-medium`}
+                    >
+                      <span>{contact}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveChatterContact(contact)}
+                        className={`${theme.textSecondary} hover:text-rose-400`}
+                        aria-label={`Remove contact ${contact}`}
+                        title={`Remove ${contact}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Frictionless 2-Field Add Website Panel */}
       {showAddForm && (
@@ -723,17 +924,26 @@ export function ConnectedAppsHub({
 
                 <p className={`text-xs leading-relaxed ${theme.textSecondary}`}>{builtInDesc}</p>
 
-                {/* Quiet Inline Sync Metadata (only appears if handle or synced title exists) */}
-                {(app.userHandle || syncState?.siteTitle) && (
+                {/* Quiet Inline Sync Metadata */}
+                {(app.userHandle || app.contacts.length > 0 || syncState?.siteTitle) && (
                   <div className={`text-[11px] ${theme.textSecondary} flex flex-wrap items-center gap-x-2 gap-y-0.5`}>
                     {app.userHandle && (
                       <span>
                         Handle: <strong className={theme.textPrimary}>@{app.userHandle.replace(/^@/, '')}</strong>
                       </span>
                     )}
+                    {app.contacts.length > 0 && (
+                      <span>
+                        {app.userHandle ? '· ' : ''}Contacts:{' '}
+                        <strong className={theme.textPrimary}>
+                          {app.contacts.slice(0, 3).join(', ')}
+                          {app.contacts.length > 3 ? ` +${app.contacts.length - 3}` : ''}
+                        </strong>
+                      </span>
+                    )}
                     {syncState?.justSynced && syncState.siteTitle && (
                       <span>
-                        {app.userHandle ? '· ' : ''}Live: <span className={theme.textPrimary}>{syncState.siteTitle}</span>
+                        · Live: <span className={theme.textPrimary}>{syncState.siteTitle}</span>
                       </span>
                     )}
                   </div>
@@ -866,7 +1076,7 @@ export function ConnectedAppsHub({
               />
             </label>
 
-            <label className="space-y-1 text-xs">
+            <label className="space-y-1 text-xs md:col-span-2">
               <span className={`font-semibold ${theme.textSecondary}`}>
                 {configuringApp.category === 'game'
                   ? t.connect.syncedRankLabel
@@ -891,29 +1101,34 @@ export function ConnectedAppsHub({
               />
             </label>
 
-            <div className="space-y-1 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className={`font-semibold ${theme.textSecondary}`}>
-                  {t.connect.liveBridgeLabel}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleApplyDefaultBridge(configuringApp)}
-                  className={`text-[11px] font-semibold ${theme.accentText} hover:underline`}
-                >
-                  {t.connect.useDefaultBridge}
-                </button>
+            <details className="md:col-span-2 text-xs">
+              <summary className={`cursor-pointer font-semibold ${theme.textSecondary} select-none`}>
+                Advanced Developer Webhook (Optional — Bridge URL Not Required)
+              </summary>
+              <div className="mt-2 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-semibold ${theme.textSecondary}`}>
+                    {t.connect.liveBridgeLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyDefaultBridge(configuringApp)}
+                    className={`text-[11px] font-semibold ${theme.accentText} hover:underline`}
+                  >
+                    {t.connect.useDefaultBridge}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={configuringDraft.bridgeUrl}
+                  onChange={(e) => updateDraftField(configuringApp, 'bridgeUrl', e.target.value)}
+                  onBlur={() => void commitDraftIfChanged(configuringApp)}
+                  placeholder={getDefaultBridgeUrl(configuringApp.url)}
+                  className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} font-mono`}
+                />
               </div>
-              <input
-                type="text"
-                maxLength={300}
-                value={configuringDraft.bridgeUrl}
-                onChange={(e) => updateDraftField(configuringApp, 'bridgeUrl', e.target.value)}
-                onBlur={() => void commitDraftIfChanged(configuringApp)}
-                placeholder={getDefaultBridgeUrl(configuringApp.url)}
-                className={`w-full px-3 py-2 rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} font-mono`}
-              />
-            </div>
+            </details>
           </div>
 
           {configError && (

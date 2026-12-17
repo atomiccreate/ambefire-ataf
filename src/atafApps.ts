@@ -120,10 +120,9 @@ export function mergeConnectedAppsWithDefaults(
         filteredContacts.push(cleaned);
       }
     }
-    const migratedContacts =
-      def && filteredContacts.length === 0 && def.contacts.length > 0
-        ? def.contacts
-        : filteredContacts;
+    const migratedContacts = Array.isArray(item.contacts)
+      ? filteredContacts
+      : def?.contacts || [];
 
     const rawHandle = typeof item.userHandle === 'string' ? item.userHandle.trim() : '';
     const migratedHandle = LEGACY_EXAMPLE_CONTACT_RE.test(rawHandle)

@@ -180,24 +180,24 @@ type ChatFocus = 'general' | 'research' | 'code' | 'compare' | 'study';
 type AmberfireModelId = 'amberx' | 'amberv' | 'firex' | 'firev' | 'workvx';
 
 const MODEL_CHAIN = [
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
+  'gemini-3.5-flash',
 ] as const;
 
 const DEEP_MODEL_CHAIN = [
-  'gemini-3.5-flash',
   'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
 ] as const;
 
 const ADVANCED_MODEL_CHAIN = [
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
 ] as const;
 
 const modelQuotaCache = new Map<string, number>();
@@ -293,12 +293,11 @@ function applyThinkingConfig(
   aiModel: AmberfireModelId = 'amberx'
 ) {
   const isFlagshipTier = aiModel === 'firev' || aiModel === 'workvx';
-  const isAdvancedTier = aiModel === 'firex';
 
   if (thinkMode === 'council') {
     if (model === 'gemini-4-hydrogen' || model === 'gemini-3.5-flash') {
       modelConfig.thinkingConfig = {
-        thinkingLevel: isFlagshipTier ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+        thinkingLevel: ThinkingLevel.LOW,
         includeThoughts: true,
       };
     } else if (model === 'gemini-3.5-flash-lite') {
@@ -310,12 +309,12 @@ function applyThinkingConfig(
   if (thinkMode === 'deep') {
     if (model === 'gemini-4-hydrogen') {
       modelConfig.thinkingConfig = {
-        thinkingLevel: isFlagshipTier || isAdvancedTier ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        thinkingLevel: isFlagshipTier ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
         includeThoughts: true,
       };
     } else if (model === 'gemini-3.5-flash') {
       modelConfig.thinkingConfig = {
-        thinkingLevel: ThinkingLevel.MEDIUM,
+        thinkingLevel: ThinkingLevel.LOW,
         includeThoughts: true,
       };
     } else if (model === 'gemini-3.5-flash-lite') {
@@ -326,15 +325,11 @@ function applyThinkingConfig(
 
   if (model === 'gemini-4-hydrogen') {
     modelConfig.thinkingConfig = {
-      thinkingLevel: isFlagshipTier
-        ? ThinkingLevel.HIGH
-        : isAdvancedTier
-        ? ThinkingLevel.MEDIUM
-        : ThinkingLevel.LOW,
+      thinkingLevel: ThinkingLevel.LOW,
     };
   } else if (model === 'gemini-3.5-flash') {
     modelConfig.thinkingConfig = {
-      thinkingLevel: isFlagshipTier || isAdvancedTier ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL,
+      thinkingLevel: ThinkingLevel.MINIMAL,
     };
   } else if (model === 'gemini-3.5-flash-lite') {
     modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
@@ -777,6 +772,15 @@ function formatCleanApiError(err: unknown, fallback: string): string {
   return sanitized.length > 220 ? fallback : sanitized;
 }
 
+function selectModelChain(thinkMode: ThinkMode, aiModel: AmberfireModelId) {
+  if (thinkMode === 'fast') {
+    return aiModel === 'firex' || aiModel === 'firev' || aiModel === 'workvx'
+      ? ADVANCED_MODEL_CHAIN
+      : MODEL_CHAIN;
+  }
+  return DEEP_MODEL_CHAIN;
+}
+
 async function generateWithModelFallback(
   ai: GoogleGenAI,
   keySig: string,
@@ -798,15 +802,11 @@ async function generateWithModelFallback(
     const thinkMode: ThinkMode =
       params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
     const aiModel: AmberfireModelId = params.aiModel || 'amberx';
-    const chain =
-      aiModel === 'firex' || aiModel === 'firev' || aiModel === 'workvx'
-        ? ADVANCED_MODEL_CHAIN
-        : aiModel === 'amberv' || thinkMode !== 'fast'
-        ? DEEP_MODEL_CHAIN
-        : MODEL_CHAIN;
+    const chain = selectModelChain(thinkMode, aiModel);
     let hitAuthFailure = false;
 
-    for (const model of chain) {
+    for (let idx = 0; idx < chain.length; idx++) {
+      const model = chain[idx];
       const cacheKey = `${sig}:${model}`;
       const blockedUntil = modelQuotaCache.get(cacheKey) || 0;
       if (now < blockedUntil && !params.useGoogleSearch) {
@@ -830,8 +830,9 @@ async function generateWithModelFallback(
         try {
           return await invoke();
         } catch (firstErr) {
-          if (isTransientError(firstErr)) {
-            await new Promise((r) => setTimeout(r, 350));
+          const isLastModel = idx === chain.length - 1;
+          if (isTransientError(firstErr) && isLastModel) {
+            await new Promise((r) => setTimeout(r, 250));
             return await invoke();
           }
           throw firstErr;
@@ -844,10 +845,12 @@ async function generateWithModelFallback(
           hitAuthFailure = true;
           break;
         }
+        if (isTransientError(err)) {
+          modelQuotaCache.set(cacheKey, Date.now() + 90_000);
+          continue;
+        }
         if (isQuotaError(err) || isModelUnavailableError(err)) {
           modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
-        }
-        if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
           continue;
         }
         throw err;
@@ -883,12 +886,7 @@ async function generateStreamWithModelFallback(
     const thinkMode: ThinkMode =
       params.thinkMode === 'deep' || params.thinkMode === 'council' ? params.thinkMode : 'fast';
     const aiModel: AmberfireModelId = params.aiModel || 'amberx';
-    const chain =
-      aiModel === 'firex' || aiModel === 'firev' || aiModel === 'workvx'
-        ? ADVANCED_MODEL_CHAIN
-        : aiModel === 'amberv' || thinkMode !== 'fast'
-        ? DEEP_MODEL_CHAIN
-        : MODEL_CHAIN;
+    const chain = selectModelChain(thinkMode, aiModel);
     let hitAuthFailure = false;
 
     for (const model of chain) {
@@ -918,10 +916,12 @@ async function generateStreamWithModelFallback(
           hitAuthFailure = true;
           break;
         }
+        if (isTransientError(err)) {
+          modelQuotaCache.set(cacheKey, Date.now() + 90_000);
+          continue;
+        }
         if (isQuotaError(err) || isModelUnavailableError(err)) {
           modelQuotaCache.set(cacheKey, Date.now() + 5 * 60 * 1000);
-        }
-        if (isQuotaError(err) || isTransientError(err) || isModelUnavailableError(err)) {
           continue;
         }
         throw err;
@@ -1222,7 +1222,7 @@ interface ServerAtafActionRecord {
   sender?: string;
   recipient: string;
   payload: string;
-  status: 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync';
+  status: 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync' | 'contact_not_found';
   launchUrl: string;
   summary: string;
   createdAtMs: number;
@@ -1328,13 +1328,87 @@ function sanitizeAtafAppsInput(rawApps: unknown): ServerAtafApp[] {
       category,
       description: typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : '',
       userHandle: /^@?leena$/i.test(rawUserHandle) ? '' : rawUserHandle,
-      contacts: def && cleanedContacts.length === 0 ? def.contacts : cleanedContacts,
+      contacts: Array.isArray(obj.contacts) ? cleanedContacts : def?.contacts || [],
       statsText: rawStatsText,
       bridgeUrl: resolvedBridge,
       connected: obj.connected !== false,
     });
   }
   return Array.from(map.values());
+}
+
+const DIRECT_NON_CONTACT_TERMS = new Set([
+  'me', 'us', 'you', 'it', 'this', 'that', 'them', 'him', 'her', 'someone', 'anybody',
+  'anyone', 'everyone', 'nobody', 'to', 'from', 'a', 'an', 'the', 'my', 'your', 'our',
+  'format', 'formatting', 'editor', 'box', 'area', 'field', 'color', 'size', 'align',
+  'style', 'shadow', 'file', 'code', 'json', 'html', 'css', 'pdf', 'board', 'queue',
+  'speech', 'generation', 'generator', 'summary', 'block', 'string', 'button', 'input',
+  'prompt', 'back', 'reply', 'message', 'messages', 'text', 'texts', 'email', 'emails',
+  'translation', 'translate', 'help', 'app', 'apps', 'chat', 'room', 'rooms',
+]);
+
+function hasDirectChatterChapContactIntent(message: string, chatter: ServerAtafApp): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > 260) return false;
+
+  // Imperative/question messaging by contact name, e.g. "Text Alex hey!" or "Send a text to Maya hi"
+  const directSend =
+    /^(?:please\s+)?(?:can you\s+|could you\s+|hey\s+amberfire[,\s]+)?(?:text|dm|message|send\s+(?:a\s+)?(?:text|message|dm)\s+to)\s+([@a-zA-Z0-9_.-]{1,36})(?:\s|$|[,:!?])/i.exec(
+      trimmed
+    );
+  if (directSend) {
+    const candidate = directSend[1].replace(/^@/, '').toLowerCase();
+    const isSaved = chatter.contacts.some((c) => c.replace(/^@/, '').toLowerCase() === candidate);
+    if (isSaved || !DIRECT_NON_CONTACT_TERMS.has(candidate)) {
+      return true;
+    }
+  }
+
+  // "<sender> text <recipient> ..."
+  const senderPrefix = chatter.userHandle.trim().replace(/^@/, '');
+  if (senderPrefix) {
+    const pairMatch = new RegExp(
+      `^@?${escapeRegexLiteral(senderPrefix)}\\s+(?:text|message|dm)\\s+([@a-zA-Z0-9_.-]{1,36})\\b`,
+      'i'
+    ).exec(trimmed);
+    if (pairMatch) return true;
+  }
+
+  // "tell <savedContact> ..." only triggers ChatterChap without app mention if target is a saved contact
+  const tellMatch = /^(?:please\s+)?(?:can you\s+|could you\s+)?tell\s+([@a-zA-Z0-9_.-]{1,36})\b/i.exec(
+    trimmed
+  );
+  if (tellMatch && chatter.contacts.length > 0) {
+    const target = tellMatch[1].replace(/^@/, '').toLowerCase();
+    if (chatter.contacts.some((c) => c.replace(/^@/, '').toLowerCase() === target)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function findSavedAtafContact(rawRecipient: string, contacts: string[]): string | null {
+  const clean = rawRecipient.trim().replace(/^@/, '').toLowerCase();
+  if (!clean) return null;
+
+  for (const contact of contacts) {
+    const norm = contact.trim().replace(/^@/, '').toLowerCase();
+    if (norm && norm === clean) {
+      return contact.trim();
+    }
+  }
+
+  // Allow unambiguous first-name match (e.g. "Alex" -> "Alex Chen")
+  const prefixMatches = contacts.filter((contact) => {
+    const norm = contact.trim().replace(/^@/, '').toLowerCase();
+    return norm.startsWith(`${clean} `);
+  });
+  if (prefixMatches.length === 1) {
+    return prefixMatches[0].trim();
+  }
+
+  return null;
 }
 
 function findMatchingAtafApp(message: string, apps: ServerAtafApp[]): ServerAtafApp | null {
@@ -1360,6 +1434,12 @@ function findMatchingAtafApp(message: string, apps: ServerAtafApp[]): ServerAtaf
       return app;
     }
   }
+
+  const chatter = apps.find((a) => a.id === 'chatterchap' && a.connected);
+  if (chatter && hasDirectChatterChapContactIntent(message, chatter)) {
+    return chatter;
+  }
+
   return null;
 }
 
@@ -1536,7 +1616,7 @@ function parseAtafIntentFast(
       return {
         actionType: 'send_message',
         sender,
-        recipient: recipient || 'Friend',
+        recipient,
         messageText: messageText || 'Hey! Reaching out from Amberfire.',
       };
     }
@@ -1650,25 +1730,34 @@ async function executeAtafCommand(
   let launchUrl = app.url;
 
   if (intent.actionType === 'send_message') {
-    // Always order ChatterChap parameters: your username -> your texter by username -> message
-    const params = new URLSearchParams();
-    params.set('username', effectiveSender);
-    if (intent.recipient) params.set('to', intent.recipient);
-    if (intent.messageText) params.set('message', intent.messageText);
-    launchUrl = `${baseAppUrl}/?${params.toString()}`;
-
-    if (bridgeRes.ok) {
-      status = 'sent_live';
-      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Delivered live in ${app.name} via ATAF Bridge.`;
-      bridgeOutputText =
-        bridgeRes.rawText || JSON.stringify(bridgeRes.data || { delivered: true });
+    const matchedContact = findSavedAtafContact(intent.recipient, app.contacts);
+    if (!matchedContact) {
+      status = 'contact_not_found';
+      launchUrl = '';
+      summary = intent.recipient
+        ? `Contact "${intent.recipient}" not found in your ${app.name} contacts.`
+        : `No contact name provided for ${app.name}.`;
     } else {
-      status = 'queued_handoff';
-      summary = `${effectiveSender} → ${intent.recipient || 'Friend'}: Ready to launch in ${app.name}. Click Open ${app.name} to send directly.`;
+      // Always order ChatterChap parameters: your username -> your texter by username -> message
+      const params = new URLSearchParams();
+      params.set('username', effectiveSender);
+      params.set('to', matchedContact);
+      if (intent.messageText) params.set('message', intent.messageText);
+      launchUrl = `${baseAppUrl}/?${params.toString()}`;
+
+      if (bridgeRes.ok) {
+        status = 'sent_live';
+        summary = `${effectiveSender} → ${matchedContact}: Sent live in ${app.name}.`;
+        bridgeOutputText =
+          bridgeRes.rawText || JSON.stringify(bridgeRes.data || { delivered: true });
+      } else {
+        status = 'queued_handoff';
+        summary = `${effectiveSender} → ${matchedContact}: Linked over Wi-Fi and ready in ${app.name}. Click Open ${app.name} to send.`;
+      }
     }
   } else if (bridgeRes.ok) {
     status = 'synced_read';
-    summary = `Live data fetched from ${app.name} Bridge.`;
+    summary = `Live data fetched from ${app.name}.`;
     bridgeOutputText =
       bridgeRes.rawText || JSON.stringify(bridgeRes.data || {});
   } else if (app.statsText.trim() && sitePage) {
@@ -1687,8 +1776,13 @@ async function executeAtafCommand(
     }.`;
   } else {
     status = 'needs_sync';
-    summary = `${app.name} requires syncing your handle or stats in ATAF Connect (or signing into ${app.name} directly).`;
+    summary = `${app.name} requires linking your account in ATAF Connect (or opening ${app.name} directly).`;
   }
+
+  const finalRecipient =
+    intent.actionType === 'send_message'
+      ? findSavedAtafContact(intent.recipient, app.contacts) || intent.recipient
+      : intent.recipient;
 
   const actionRecord: ServerAtafActionRecord = {
     id: `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1696,7 +1790,7 @@ async function executeAtafCommand(
     appName: app.name,
     actionType: intent.actionType,
     sender: effectiveSender,
-    recipient: intent.recipient,
+    recipient: finalRecipient,
     payload: intent.messageText,
     status,
     launchUrl,
@@ -1980,7 +2074,7 @@ async function performLiveWebSearch(
 ): Promise<WebSearchResult[]> {
   const maxResults = options.maxResults ?? 4;
   const wikiChars = options.wikiChars ?? 1400;
-  const timeoutMs = options.fastTimeoutMs ?? 850;
+  const timeoutMs = options.fastTimeoutMs ?? 650;
   const includeArxiv =
     options.includeArxiv ??
     /\b(paper|papers|study|studies|arxiv|research|quantum|neural|llm|machine learning|physics|biology|vaccine|cancer|climate|battery|fusion|algorithm|chemistry|astronomy|medicine|economics)\b/i.test(
@@ -3222,7 +3316,7 @@ export function createApiApp(): express.Express {
               role: 'user',
               parts: [
                 {
-                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". If status is "queued_handoff", tell the user the message is prepared and they can click Open ${matchedAtafApp.name} below to send it (or add a Bridge URL in ATAF Connect). If status is "needs_sync", share any live website details and invite them to sync their handle/stats or Bridge URL in ATAF Connect.`,
+                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". Never ask the user to add a Bridge URL (Bridge URL is not required). If status is "contact_not_found", respond naturally like Siri: say "Contact not found" for "${atafOutcome.actionRecord.recipient || 'that contact'}" in their linked ${matchedAtafApp.name} contacts, mention their saved contacts (${matchedAtafApp.contacts.join(', ') || 'none saved yet'}), and invite them to add the contact in ATAF Connect. If status is "queued_handoff", confirm the message is ready via their Wi-Fi-linked ${matchedAtafApp.name} account and tell them to click Open ${matchedAtafApp.name} below to send it. If status is "needs_sync", share any live website details and invite them to link their username/contacts over Wi-Fi in ATAF Connect.`,
                 },
               ],
             },
@@ -3577,7 +3671,7 @@ export function createApiApp(): express.Express {
               role: 'user',
               parts: [
                 {
-                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". If status is "queued_handoff", tell the user the message is prepared and they can click Open ${matchedAtafApp.name} below to send it (or add a Bridge URL in ATAF Connect). If status is "needs_sync", share any live website details and invite them to sync their handle/stats or Bridge URL in ATAF Connect.`,
+                  text: `${atafContextText}\n\nRespond clearly in ${safeLanguage}. Never invent fake ranks or falsely claim a remote message was delivered unless status is "sent_live". Never ask the user to add a Bridge URL (Bridge URL is not required). If status is "contact_not_found", respond naturally like Siri: say "Contact not found" for "${atafOutcome.actionRecord.recipient || 'that contact'}" in their linked ${matchedAtafApp.name} contacts, mention their saved contacts (${matchedAtafApp.contacts.join(', ') || 'none saved yet'}), and invite them to add the contact in ATAF Connect. If status is "queued_handoff", confirm the message is ready via their Wi-Fi-linked ${matchedAtafApp.name} account and tell them to click Open ${matchedAtafApp.name} below to send it. If status is "needs_sync", share any live website details and invite them to link their username/contacts over Wi-Fi in ATAF Connect.`,
                 },
               ],
             },
@@ -3739,7 +3833,8 @@ export function createApiApp(): express.Express {
         const isGsBlocked =
           googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
         const shouldUseGoogleGrounding =
-          !isGsBlocked && (thinkMode !== 'fast' || research.evidence.length < 3);
+          !isGsBlocked &&
+          (thinkMode !== 'fast' ? research.evidence.length < 2 : research.evidence.length < 1);
 
         let streamed = false;
         if (shouldUseGoogleGrounding) {
@@ -3789,7 +3884,7 @@ export function createApiApp(): express.Express {
         const liveResults = await performLiveWebSearch(trimmedMsg, {
           maxResults: 5,
           wikiChars: 1800,
-          fastTimeoutMs: thinkMode === 'fast' ? 800 : 1100,
+          fastTimeoutMs: thinkMode === 'fast' ? 600 : 950,
         });
         for (const item of liveResults) {
           if (!seenUris.has(item.uri) && sources.length < 6) {
@@ -3870,7 +3965,12 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      if (route === 'smart_check' && !/\d/.test(trimmedMsg)) {
+      if (
+        route === 'smart_check' &&
+        !/\b(calculate|compute|solve|sum|average|total|equation|percent|%|\d+\s*[+\-*/^]\s*\d+)\b/i.test(
+          trimmedMsg
+        )
+      ) {
         const isGsBlocked =
           googleSearchQuotaCache.keySig === keySig && Date.now() < googleSearchQuotaCache.blockedUntil;
         let streamed = false;

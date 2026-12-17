@@ -154,7 +154,12 @@ export type AiMood =
 
 export type AtafActionType = 'send_message' | 'check_rank' | 'check_stats' | 'open_link';
 
-export type AtafActionStatus = 'sent_live' | 'queued_handoff' | 'synced_read' | 'needs_sync';
+export type AtafActionStatus =
+  | 'sent_live'
+  | 'queued_handoff'
+  | 'synced_read'
+  | 'needs_sync'
+  | 'contact_not_found';
 
 export interface AtafActionRecord {
   id: string;
