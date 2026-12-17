@@ -1,4 +1,4 @@
-import type { AccountMode } from './types';
+import type { AccountMode } from './types.ts';
 
 export type GeminiPrebuiltVoice = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
 

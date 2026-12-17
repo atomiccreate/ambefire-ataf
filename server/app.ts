@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { FunctionDeclaration } from '@google/genai';
 import { evaluate as mathEvaluate, format as mathFormat } from 'mathjs';
-import { getThemeVoiceProfile } from '../src/themeVoices';
+import { getThemeVoiceProfile } from '../src/themeVoices.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4954,6 +4954,21 @@ export function createApiApp(): express.Express {
     totalServerBytesOut = 0;
     totalWebRequestsCounter = 0;
     res.json({ ok: true });
+  });
+
+  // Ensure JSON/payload errors (e.g. 413 too large or malformed JSON) always return JSON rather than HTML
+  app.use((err: unknown, _req: Request, res: Response, _next: express.NextFunction) => {
+    const anyErr = err as { status?: number; statusCode?: number; type?: string; message?: string };
+    const status = Number(anyErr?.status || anyErr?.statusCode) || 500;
+    const message =
+      anyErr?.type === 'entity.too.large' || status === 413
+        ? 'Attachment or image is too large (max 6 MB).'
+        : anyErr?.type === 'entity.parse.failed'
+        ? 'Invalid request payload.'
+        : formatCleanApiError(err, 'Amberfire server error.');
+    if (!res.headersSent) {
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
   });
 
   return app;

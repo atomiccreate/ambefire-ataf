@@ -807,7 +807,8 @@ export function ChatPanel({
       }
 
       if (!res.ok) {
-        const errData = (await res.json().catch(() => ({}))) as {
+        const rawErrText = await res.text().catch(() => '');
+        let errData: {
           error?: string;
           retryAfterSec?: number;
           aiRest?: boolean;
@@ -815,7 +816,12 @@ export function ChatPanel({
           guestQuota?: { used: number; day: string };
           suspended?: boolean;
           globalPause?: boolean;
-        };
+        } = {};
+        try {
+          if (rawErrText) errData = JSON.parse(rawErrText);
+        } catch {
+          // non-JSON response (e.g. HTML 500/502/404 from gateway)
+        }
         if (errData.guestLimitReached) {
           const syncedUsed = errData.guestQuota?.used ?? GUEST_DAILY_LIMIT;
           setGuestQuota(saveLocalGuestQuota(syncedUsed, errData.guestQuota?.day));
@@ -831,7 +837,7 @@ export function ChatPanel({
           );
         }
         if (res.status === 403 || errData.suspended || errData.globalPause) {
-          throw new Error(errData.error || 'Amberfire request failed.');
+          throw new Error(errData.error || `Amberfire request failed (HTTP ${res.status}).`);
         }
 
         // Transient proxy/stream failure before streaming started: retry once via non-streaming /api/ai/chat
@@ -842,15 +848,25 @@ export function ChatPanel({
           body: JSON.stringify(requestPayload),
         });
         if (!fallbackRes.ok) {
-          const fbErr = (await fallbackRes.json().catch(() => ({}))) as {
+          const fbRaw = await fallbackRes.text().catch(() => '');
+          let fbErr: {
             error?: string;
             retryAfterSec?: number;
             aiRest?: boolean;
-          };
+          } = {};
+          try {
+            if (fbRaw) fbErr = JSON.parse(fbRaw);
+          } catch {
+            // non-JSON response
+          }
           if (fallbackRes.status === 429 || fbErr.aiRest) {
             setAiRestSecs(Math.max(10, Number(fbErr.retryAfterSec) || 30));
           }
-          throw new Error(fbErr.error || errData.error || 'Amberfire request failed.');
+          throw new Error(
+            fbErr.error ||
+              errData.error ||
+              `Amberfire request failed (HTTP ${fallbackRes.status}).`
+          );
         }
         res = fallbackRes;
       }
