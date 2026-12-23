@@ -1237,14 +1237,14 @@ export default function App() {
   const hideWorkNav =
     activeState.mode === 'child' || Boolean(activeChildMember?.workModeBlocked);
 
-  const navItems: Array<{ id: AppSection; label: string }> = [
+  const navItems: Array<{ id?: AppSection; label: string; href?: string }> = [
     { id: 'chat', label: t.nav.chat },
     { id: 'code', label: t.nav.code },
     { id: 'roasts', label: t.nav.roasts },
     { id: 'games', label: t.nav.games },
     ...(!hideWorkNav ? [{ id: 'work' as AppSection, label: t.nav.work }] : []),
     { id: 'themes', label: t.nav.themes },
-    { id: 'connect', label: t.nav.connect },
+    { label: 'ATAF Support', href: 'https://sites.google.com/view/ataf-atomic-sup/our-websites?authuser=0' },
     { id: 'family', label: t.nav.family },
     ...(isAdminUser ? [{ id: 'admin' as AppSection, label: t.nav.admin }] : []),
   ];
@@ -1284,7 +1284,22 @@ export default function App() {
           {/* Zone 2: Primary Navigation Links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             {navItems.map((item) => {
-              const lockedForGuest = !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id);
+              const lockedForGuest = item.id
+                ? !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id)
+                : false;
+              if (item.href) {
+                return (
+                  <a
+                    key={item.label}
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`py-1 border-b-2 border-transparent ${activeTheme.textSecondary} hover:opacity-100 transition-colors whitespace-nowrap shrink-0`}
+                  >
+                    {item.label}
+                  </a>
+                );
+              }
               return (
                 <button
                   key={item.id}
@@ -1298,7 +1313,7 @@ export default function App() {
                       setChildPromptBanner(true);
                       return;
                     }
-                    setSection(item.id);
+                    if (item.id) setSection(item.id);
                   }}
                   className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                     section === item.id
@@ -1356,12 +1371,29 @@ export default function App() {
       {/* Mobile Navigation Strip */}
       <div className={`md:hidden border-b ${activeTheme.border} ${activeTheme.bgSurface} px-4 py-2 flex items-center gap-4 overflow-x-auto`}>
         {navItems.map((item) => {
-          const lockedForGuest = !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id);
+          const lockedForGuest = item.id
+            ? !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id)
+            : false;
+          if (item.href) {
+            return (
+              <a
+                key={item.label}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 border-transparent ${activeTheme.textSecondary}`}
+              >
+                {item.label}
+              </a>
+            );
+          }
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setSection(item.id)}
+              onClick={() => {
+                if (item.id) setSection(item.id);
+              }}
               className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 inline-flex items-center gap-1 ${
                 section === item.id ? 'border-amber-500' : `border-transparent ${activeTheme.textSecondary}`
               }`}

@@ -244,11 +244,15 @@ export function CommandPalette({
         run: () => onNavigate('roasts'),
       },
       {
-        id: 'nav-connect',
+        id: 'nav-ataf-support',
         category: ct.catNavigate,
-        label: t.nav.connect,
-        keywords: 'ataf connect bridge chatterchap janisland atomic typing',
-        run: () => onNavigate('connect'),
+        label: 'ATAF Support',
+        keywords: 'ataf support help websites',
+        run: () => window.open(
+          'https://sites.google.com/view/ataf-atomic-sup/our-websites?authuser=0',
+          '_blank',
+          'noopener,noreferrer'
+        ),
       },
       ...(isSignedIn
         ? [
