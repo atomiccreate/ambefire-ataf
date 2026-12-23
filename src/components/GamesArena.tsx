@@ -23,6 +23,7 @@ import { CheckersGame } from './CheckersReversiGames';
 import { UnoGame } from './UnoGame';
 import { BlackjackGame } from './BlackjackGame';
 import { Card21Game } from './Card21Game';
+import { CricketGame } from './CricketGame';
 
 interface GamesArenaProps {
   mode: AccountMode;
@@ -458,6 +459,9 @@ export function GamesArena({
   // Extended games (Battleship, Checkers, Reversi) HUD state
   const [extStatus, setExtStatus] = useState<'PLAYING' | 'WIN' | 'LOSS' | 'DRAW'>('PLAYING');
   const [extThinking, setExtThinking] = useState(false);
+  const [rpsPlayerPick, setRpsPlayerPick] = useState<string | null>(null);
+  const [rpsAiPick, setRpsAiPick] = useState<string | null>(null);
+  const [rpsResult, setRpsResult] = useState<GameResult | null>(null);
 
   const timerRef = useRef<number | null>(null);
 
@@ -630,6 +634,30 @@ export function GamesArena({
     },
     [fetchAiBanter]
   );
+
+  const playRockPaperScissors = (pick: 'rock' | 'paper' | 'scissors') => {
+    if (rpsResult) return;
+    const choices = ['rock', 'paper', 'scissors'] as const;
+    const aiPick = choices[Math.floor(Math.random() * choices.length)];
+    const result: GameResult =
+      pick === aiPick
+        ? 'draw'
+        : (pick === 'rock' && aiPick === 'scissors') ||
+          (pick === 'paper' && aiPick === 'rock') ||
+          (pick === 'scissors' && aiPick === 'paper')
+        ? 'win'
+        : 'loss';
+    setRpsPlayerPick(pick);
+    setRpsAiPick(aiPick);
+    setRpsResult(result);
+    setExtStatus(result === 'win' ? 'WIN' : result === 'loss' ? 'LOSS' : 'DRAW');
+    const resultText = `Rock Paper Scissors: you chose ${pick}, Amberfire chose ${aiPick}.`;
+    setBanter(resultText);
+    banterTouchedRef.current = true;
+    void onRecordMatch({ gameType: 'rockpaperscissors', level, result, movesCount: 1 });
+    onLogActivityMinutes(1);
+    void fetchAiBanter(resultText);
+  };
 
   // Chess live clock tick
   useEffect(() => {
@@ -987,7 +1015,18 @@ export function GamesArena({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2">
             {(
-              ['blackjack', 'uno', 'duel21', 'battleship', 'chess', 'checkers', 'connect4', 'tictactoe'] as GameType[]
+              [
+                'blackjack',
+                'uno',
+                'duel21',
+                'battleship',
+                'chess',
+                'checkers',
+                'connect4',
+                'tictactoe',
+                'cricket',
+                'rockpaperscissors',
+              ] as GameType[]
             ).map((gid) => (
               <button
                 key={gid}
@@ -996,6 +1035,9 @@ export function GamesArena({
                   setGameType(gid);
                   setExtThinking(false);
                   setExtStatus('PLAYING');
+                  setRpsPlayerPick(null);
+                  setRpsAiPick(null);
+                  setRpsResult(null);
                 }}
                 className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   gameType === gid
@@ -1113,6 +1155,64 @@ export function GamesArena({
               onThinkingChange={setExtThinking}
               onMatchStatusChange={setExtStatus}
             />
+          ) : gameType === 'cricket' ? (
+            <CricketGame
+              theme={theme}
+              level={level}
+              onPlayTone={(freq, duration, type) => playTone(freq, duration, type, soundOn)}
+              onMatchEnd={handleExtMatchEnd}
+              onStatusUpdate={handleStatusUpdate}
+              onThinkingChange={setExtThinking}
+              onMatchStatusChange={setExtStatus}
+            />
+          ) : gameType === 'rockpaperscissors' ? (
+            <div className="space-y-5">
+              <div>
+                <h2 className="text-xl font-bold font-display">Rock Paper Scissors</h2>
+                <p className={`text-xs ${theme.textSecondary}`}>Choose your move and see if you can beat Amberfire.</p>
+              </div>
+              <div className="grid grid-cols-3 gap-3 max-w-lg mx-auto">
+                {([
+                  ['rock', '🪨'],
+                  ['paper', '📄'],
+                  ['scissors', '✂️'],
+                ] as const).map(([pick, emoji]) => (
+                  <button
+                    key={pick}
+                    type="button"
+                    disabled={Boolean(rpsResult)}
+                    onClick={() => playRockPaperScissors(pick)}
+                    className={`rounded-xl border ${theme.border} ${theme.bgSubtle} p-4 text-3xl hover:opacity-80 disabled:cursor-default disabled:opacity-60`}
+                    aria-label={pick}
+                  >
+                    {emoji}
+                    <span className="block mt-2 text-xs font-semibold capitalize">{pick}</span>
+                  </button>
+                ))}
+              </div>
+              {rpsResult && (
+                <div className={`rounded-xl border ${theme.border} ${theme.bgSubtle} p-4 text-center space-y-3`}>
+                  <p className="text-sm font-bold">
+                    You: {rpsPlayerPick} · Amberfire: {rpsAiPick}
+                  </p>
+                  <p className={`text-lg font-bold ${rpsResult === 'win' ? 'text-emerald-500' : rpsResult === 'loss' ? 'text-red-500' : theme.textSecondary}`}>
+                    {rpsResult === 'win' ? 'You win!' : rpsResult === 'loss' ? 'Amberfire wins' : 'It’s a draw'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRpsPlayerPick(null);
+                      setRpsAiPick(null);
+                      setRpsResult(null);
+                      setExtStatus('PLAYING');
+                    }}
+                    className={`px-4 py-1.5 text-xs font-semibold rounded-lg ${theme.accentBg} text-white`}
+                  >
+                    Play again
+                  </button>
+                </div>
+              )}
+            </div>
           ) : gameType === 'tictactoe' ? (
             <div className="space-y-5">
               <div className="flex items-center justify-between">

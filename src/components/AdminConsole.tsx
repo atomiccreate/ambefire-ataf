@@ -164,6 +164,7 @@ export function AdminConsole({
     },
   ]);
   const [cmdInput, setCmdInput] = useState('');
+  const [activityTarget, setActivityTarget] = useState('');
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const terminalEndRef = useRef<HTMLDivElement | null>(null);
@@ -412,6 +413,15 @@ export function AdminConsole({
 
     try {
       switch (cmd) {
+        case 'activity': {
+          const target = restText.trim().replace(/^["']|["']$/g, '');
+          if (!target) {
+            appendLines([{ kind: 'err', text: 'Usage: activity <name, email, or uid>' }]);
+          } else {
+            await runCliCommand(`atom u- check user(${target})`);
+          }
+          break;
+        }
         case 'help':
         case '?':
           appendLines(
@@ -423,6 +433,10 @@ export function AdminConsole({
               {
                 cmd: 'atom u- check user(<username>)',
                 desc: 'Inspects a specific user’s recent AI queries, AI responses, saved chats, age group, and PSD flags.',
+              },
+              {
+                cmd: 'atom activity <name, email, or uid>',
+                desc: 'Shortcut for checking one selected user’s latest AI activity and saved chat history.',
               },
               {
                 cmd: 'atom u- all check / atom u- all check/.(random)',
@@ -677,6 +691,10 @@ export function AdminConsole({
                   desc: 'Inspects a specific user’s recent AI queries, AI responses, saved Firestore chats, age group, and PSD flags.',
                 },
                 {
+                  cmd: 'atom activity <name, email, or uid>',
+                  desc: 'Shortcut for checking one selected user’s latest AI activity and saved chat history.',
+                },
+                {
                   cmd: 'atom u- all check',
                   desc: 'Audits recent history across all active and saved users sorted by latest activity.',
                 },
@@ -743,6 +761,16 @@ export function AdminConsole({
                 ? `web ${atomRest || 'band/width'}`
                 : 'web band/width';
             await runCliCommand(mapped);
+            break;
+          }
+
+          if (sub === 'activity' || sub === 'user') {
+            const target = atomRest.trim().replace(/^["']|["']$/g, '');
+            if (!target) {
+              appendLines([{ kind: 'err', text: 'Usage: atom activity <name, email, or uid>' }]);
+            } else {
+              await runCliCommand(`atom u- check user(${target})`);
+            }
             break;
           }
 
@@ -1750,7 +1778,7 @@ export function AdminConsole({
                 value={cmdInput}
                 onChange={(e) => setCmdInput(e.target.value)}
                 onKeyDown={handleTerminalKeyDown}
-                placeholder="web band/width, web u- atom -1, atom u- check user(name), atom u- all check/.(random)..."
+                placeholder="atom activity <name>, web band/width, atom u- all check..."
                 className="flex-1 bg-transparent font-mono text-xs text-white focus:outline-none placeholder:text-slate-500"
               />
               <button
@@ -1770,6 +1798,7 @@ export function AdminConsole({
                 {[
                   { label: 'atom status', desc: 'Shows uptime, AI status & PSD counts' },
                   { label: 'atom log', desc: 'Lists recent AI & PSD commit feed' },
+                  { label: 'atom activity <user>', desc: 'Check one selected user’s recent activity' },
                   { label: 'atom u- all check', desc: 'Audits recent history for all users' },
                   { label: 'atom u- all check/.(random)', desc: 'Samples a random user history audit' },
                   { label: 'web band/width', desc: 'Shows server & user web bandwidth' },
@@ -1780,7 +1809,17 @@ export function AdminConsole({
                   <button
                     key={q.label}
                     type="button"
-                    onClick={() => void runCliCommand(q.label)}
+                    onClick={() => {
+                      if (q.label === 'atom activity <user>') {
+                        if (activityTarget.trim()) {
+                          void runCliCommand(`atom activity "${activityTarget.trim()}"`);
+                        } else {
+                          setCmdInput('atom activity ');
+                        }
+                      } else {
+                        void runCliCommand(q.label);
+                      }
+                    }}
                     className={`p-2.5 rounded-lg border ${theme.border} ${theme.bgSubtle} text-left hover:opacity-90`}
                   >
                     <div className={`font-mono font-bold ${theme.accentText} truncate`}>{q.label}</div>
@@ -1788,6 +1827,31 @@ export function AdminConsole({
                   </button>
                 ))}
               </div>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (activityTarget.trim()) {
+                    void runCliCommand(`atom activity "${activityTarget.trim()}"`);
+                  }
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="search"
+                  value={activityTarget}
+                  onChange={(event) => setActivityTarget(event.target.value)}
+                  placeholder="Find one user by name, email, or UID"
+                  aria-label="User to inspect recent activity"
+                  className={`min-w-0 flex-1 px-3 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary}`}
+                />
+                <button
+                  type="submit"
+                  disabled={!activityTarget.trim()}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg ${theme.accentBg} text-white disabled:opacity-50`}
+                >
+                  Check activity
+                </button>
+              </form>
             </div>
 
             <div className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-3`}>

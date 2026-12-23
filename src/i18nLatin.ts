@@ -616,6 +616,8 @@ export const LA_TRANSLATIONS: UiTranslations = {
       checkers: 'Dama',
       connect4: 'Quattuor in Linea',
       tictactoe: 'Triquetra',
+      cricket: 'Cricket',
+      rockpaperscissors: 'Saxum Charta Forfex',
     },
     levelLabel: 'Gradus:',
     levels: {

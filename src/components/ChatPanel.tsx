@@ -528,7 +528,7 @@ export function ChatPanel({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [input]);
 
   // Clean up TTS playback & voice recognition on unmount
@@ -2032,7 +2032,7 @@ export function ChatPanel({
       <div
         className={`${
           showCanvas ? 'lg:col-span-7' : 'w-full'
-        } rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col min-h-[760px] h-[calc(100vh-14.5rem)] max-h-[1080px] min-w-0`}
+        } rounded-xl border ${theme.border} ${theme.bgSurface} flex flex-col min-h-[min(640px,calc(100vh-10rem))] h-[calc(100vh-10rem)] max-h-[1200px] min-w-0`}
       >
         {/* Chat Header: Title, Live Clock, Export & Saved Sessions */}
         <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b ${theme.border}`}>
@@ -2617,7 +2617,7 @@ export function ChatPanel({
             e.preventDefault();
             void sendMessage(input);
           }}
-          className={`p-4 border-t ${theme.border} space-y-2 relative`}
+          className={`p-4 sm:px-6 border-t ${theme.border} space-y-2 relative`}
         >
           {/* Slash Commands Popover */}
           {slashOptions.length > 0 && (
@@ -2755,7 +2755,7 @@ export function ChatPanel({
                   ? t.chat.workPlaceholder
                   : t.chat.adultPlaceholder
               }
-              className={`flex-1 min-w-0 px-4 py-2.5 text-sm rounded-lg border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none max-h-[140px] leading-snug`}
+              className={`flex-1 min-w-0 px-4 py-3 text-sm rounded-2xl border ${theme.border} ${theme.bgSubtle} ${theme.textPrimary} focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none max-h-[200px] leading-relaxed`}
             />
 
             {loading ? (

@@ -209,6 +209,20 @@ export function CommandPalette({
         run: () => onNavigate('games', 'chess'),
       },
       {
+        id: 'nav-cricket',
+        category: ct.catGames,
+        label: `${t.games.names.cricket} · ${t.nav.games}`,
+        keywords: 'cricket batting bowling six ball sports game',
+        run: () => onNavigate('games', 'cricket'),
+      },
+      {
+        id: 'nav-rock-paper-scissors',
+        category: ct.catGames,
+        label: `${t.games.names.rockpaperscissors} · ${t.nav.games}`,
+        keywords: 'rock paper scissors rps quick game',
+        run: () => onNavigate('games', 'rockpaperscissors'),
+      },
+      {
         id: 'nav-chat',
         category: ct.catNavigate,
         label: t.nav.chat,

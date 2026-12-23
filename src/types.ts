@@ -24,7 +24,9 @@ export type GameType =
   | 'battleship'
   | 'checkers'
   | 'uno'
-  | 'duel21';
+  | 'duel21'
+  | 'cricket'
+  | 'rockpaperscissors';
 
 export type GameLevel = 'easy' | 'medium' | 'hard';
 

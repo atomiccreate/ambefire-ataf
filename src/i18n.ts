@@ -1645,6 +1645,8 @@ export const EN_TRANSLATIONS: UiTranslations = {
       checkers: 'Checkers',
       connect4: 'Connect 4',
       tictactoe: 'Tic-Tac-Toe',
+      cricket: 'Cricket',
+      rockpaperscissors: 'Rock Paper Scissors',
     },
     levelLabel: 'Level:',
     levels: {
