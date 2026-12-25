@@ -318,6 +318,7 @@ export interface SuspendedUserRecord {
   status: 'suspended' | 'active';
   updatedByEmail: string;
   updatedAtMs: number;
+  expiresAtMs: number | null;
 }
 
 export interface LeaderboardEntry {

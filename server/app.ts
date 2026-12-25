@@ -457,7 +457,10 @@ interface TelemetryRecord {
 }
 
 const userTelemetry = new Map<string, TelemetryRecord>();
-const suspendedUserKeys = new Map<string, { reason: string; suspendedBy: string; suspendedAt: number }>();
+const suspendedUserKeys = new Map<
+  string,
+  { reason: string; suspendedBy: string; suspendedAt: number; expiresAt: number | null }
+>();
 let globalAiPausedState: { paused: boolean; reason: string; by: string } = {
   paused: false,
   reason: '',
@@ -496,9 +499,13 @@ function normalizeSuspensionKeys(rawKey: string): string[] {
 
 function findSuspensionForKey(key: string) {
   const direct = suspendedUserKeys.get(key);
-  if (direct) return direct;
+  if (direct?.expiresAt && direct.expiresAt <= Date.now()) {
+    suspendedUserKeys.delete(key);
+  }
+  const activeDirect = suspendedUserKeys.get(key);
+  if (activeDirect) return activeDirect;
   if (key.startsWith('uid:')) {
-    return suspendedUserKeys.get(key.slice(4));
+    return findSuspensionForKey(key.slice(4));
   }
   return undefined;
 }
@@ -4956,10 +4963,23 @@ export function createApiApp(): express.Express {
       res.status(403).json({ error: 'Verified Amberfire Admin credentials required.' });
       return;
     }
-    const { userKey, reason } = (req.body ?? {}) as { userKey?: string; reason?: string };
+    const { userKey, reason, durationSeconds = 86400 } = (req.body ?? {}) as {
+      userKey?: string;
+      reason?: string;
+      durationSeconds?: number;
+    };
     const cleanKey = typeof userKey === 'string' ? userKey.trim() : '';
     if (!cleanKey) {
       res.status(400).json({ error: 'userKey is required.' });
+      return;
+    }
+    if (
+      typeof durationSeconds !== 'number' ||
+      !Number.isInteger(durationSeconds) ||
+      durationSeconds < 0 ||
+      durationSeconds > 31_536_000
+    ) {
+      res.status(400).json({ error: 'durationSeconds must be an integer from 0 to 365 days.' });
       return;
     }
     const cleanReason =
@@ -4971,9 +4991,15 @@ export function createApiApp(): express.Express {
         reason: cleanReason,
         suspendedBy: admin.email,
         suspendedAt: Date.now(),
+        expiresAt: durationSeconds > 0 ? Date.now() + durationSeconds * 1000 : null,
       });
     }
-    res.json({ ok: true, userKey: cleanKey, reason: cleanReason });
+    res.json({
+      ok: true,
+      userKey: cleanKey,
+      reason: cleanReason,
+      expiresAtMs: durationSeconds > 0 ? Date.now() + durationSeconds * 1000 : null,
+    });
   });
 
   app.post('/api/admin/restore', async (req: Request, res: Response) => {

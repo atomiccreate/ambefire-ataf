@@ -1,7 +1,7 @@
 import { AppSection } from './types';
 
-export const APP_RELEASE_PHASE = 'Phase 1';
-export const APP_VERSION = 'atf-1-';
+export const APP_RELEASE_PHASE = 'Phase 2';
+export const APP_VERSION = 'atf-1.5';
 export const APP_RELEASE_LABEL = `${APP_RELEASE_PHASE} · ${APP_VERSION}`;
 
 export interface PhaseHighlight {
@@ -37,6 +37,14 @@ export interface PhaseShortcutItem {
 }
 
 export const PHASE_ONE_HIGHLIGHTS: PhaseHighlight[] = [
+  {
+    id: 'phase-two-atomic-psd',
+    title: 'Atomic PSD Auto-Reports & Consent-Based Location',
+    detail:
+      'Suspicious AI safety signals are reported for verified Google accounts. Location is never collected automatically and is only attached when you opt in for that report.',
+    targetSection: 'family',
+    requiresSignIn: true,
+  },
   {
     id: 'ai-pdf-canvas',
     title: 'Adaptive AI, Live Canvas & Instant PDF Export',
@@ -80,6 +88,19 @@ export const PHASE_ONE_HIGHLIGHTS: PhaseHighlight[] = [
 ];
 
 export const PHASE_ONE_FULL_UPDATES: PhaseUpdateCategory[] = [
+  {
+    id: 'upd-phase-two-psd',
+    category: 'Phase 2 ATF-1.5 · Atomic PSD & Account Safety',
+    summary: 'Clear reporting requirements, privacy controls, and review actions.',
+    targetSection: 'family',
+    requiresSignIn: true,
+    items: [
+      'Atomic PSD cloud reports require a verified Google account; automated safety signals are submitted for eligible signed-in users.',
+      'Device location is not collected by default. Users may request browser location for an individual report with explicit consent.',
+      'Admins can mark a report clear without acting on the user, or ban the account for an admin-selected duration.',
+      'The admin-only Updates and Guide tabs explain this release and the report-review workflow.',
+    ],
+  },
   {
     id: 'upd-ai-guest',
     category: 'AI Chat, PDF Export & Guest Mode Caps',

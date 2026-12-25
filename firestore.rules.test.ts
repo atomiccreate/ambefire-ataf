@@ -11,6 +11,7 @@ const requiredAssertions: Array<[string, RegExp]> = [
   ['Global safety net deny-all', /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/],
   ['Rules version 2', /rules_version\s*=\s*'2'/],
   ['Email verification gate', /request\.auth\.token\.email_verified\s*==\s*true/],
+  ['Atomic PSD requires verified Google Gmail identity', /function isVerifiedGoogleGmail\(\)[\s\S]*@gmail[\s\S]*sign_in_provider\s*==\s*'google\.com'/],
   ['ID regex guard', /isValidId\(/],
   ['Strict UserProfile key allowlist', /data\.keys\(\)\.hasAll\([\s\S]*data\.keys\(\)\.hasOnly\(/],
   ['Family parent immutability', /request\.resource\.data\.parentUid\s*==\s*resource\.data\.parentUid/],

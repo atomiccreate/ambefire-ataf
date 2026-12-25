@@ -4,9 +4,6 @@ import {
   ShieldCheck,
   RefreshCw,
   Send,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -14,7 +11,6 @@ import {
   AtomicPsdSeverity,
   AtomicPsdSignalType,
   AtomicPsdSourceArea,
-  AtomicPsdStatus,
   ThemeDefinition,
 } from '../types';
 import { formatLocalizedDate, formatLocalizedTime, getTranslations } from '../i18n';
@@ -22,7 +18,7 @@ import { formatLocalizedDate, formatLocalizedTime, getTranslations } from '../i1
 interface AtomicPsdPanelProps {
   theme: ThemeDefinition;
   language?: AppLanguage;
-  isVerifiedCloudUser: boolean;
+  isGoogleVerifiedUser: boolean;
   isAdmin: boolean;
   reports: AtomicPsdReport[];
   onSubmitReport: (input: {
@@ -32,11 +28,6 @@ interface AtomicPsdPanelProps {
     summary: string;
     evidence: string;
   }) => Promise<void>;
-  onReviewReport: (
-    reportId: string,
-    status: AtomicPsdStatus,
-    adminNote: string
-  ) => Promise<void>;
   onRefreshReports: () => Promise<void>;
   onOpenAuth: () => void;
 }
@@ -64,11 +55,10 @@ const SIGNALS: AtomicPsdSignalType[] = [
 export function AtomicPsdPanel({
   theme,
   language = 'en',
-  isVerifiedCloudUser,
+  isGoogleVerifiedUser,
   isAdmin,
   reports,
   onSubmitReport,
-  onReviewReport,
   onRefreshReports,
   onOpenAuth,
 }: AtomicPsdPanelProps) {
@@ -80,30 +70,49 @@ export function AtomicPsdPanel({
   const [severity, setSeverity] = useState<AtomicPsdSeverity>('medium');
   const [summary, setSummary] = useState('');
   const [evidence, setEvidence] = useState('');
+  const [shareLocation, setShareLocation] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
-  const [reviewingId, setReviewingId] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanSummary = summary.trim();
     if (cleanSummary.length < 3 || submitting) return;
+    if (!isGoogleVerifiedUser) {
+      setErrorMsg('Sign in with a verified Google Gmail account to submit Atomic PSD reports.');
+      return;
+    }
     setSubmitting(true);
     setErrorMsg('');
     setSubmittedNotice(false);
     try {
+      let reportEvidence = evidence.trim();
+      if (shareLocation) {
+        if (!navigator.geolocation) {
+          throw new Error('This browser does not support device location.');
+        }
+        const coords = await new Promise<GeolocationCoordinates>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(
+            ({ coords: position }) => resolve(position),
+            () => reject(new Error('Location was not shared. Allow location access or uncheck the location option.')),
+            { enableHighAccuracy: true, timeout: 10_000, maximumAge: 0 }
+          );
+        });
+        const locationLine = `Device location (browser-reported; GPS/satellite where available): ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)} (±${Math.round(coords.accuracy)} m)`;
+        reportEvidence = `${locationLine}${reportEvidence ? `\n${reportEvidence}` : ''}`.slice(0, 600);
+      }
       await onSubmitReport({
         sourceArea,
         signalType,
         severity,
         summary: cleanSummary,
-        evidence: evidence.trim(),
+        evidence: reportEvidence,
       });
       setSummary('');
       setEvidence('');
+      setShareLocation(false);
       setSubmittedNotice(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to send report.');
@@ -122,25 +131,12 @@ export function AtomicPsdPanel({
     }
   };
 
-  const handleAdminReview = async (reportId: string, status: AtomicPsdStatus) => {
-    if (reviewingId) return;
-    setReviewingId(reportId);
-    setErrorMsg('');
-    try {
-      await onReviewReport(reportId, status, adminNotes[reportId] || '');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update report status.');
-    } finally {
-      setReviewingId(null);
-    }
-  };
-
   const formatTimestamp = (ms: number) => {
     const d = new Date(ms || Date.now());
     return `${formatLocalizedDate(d, language)} · ${formatLocalizedTime(d, language)}`;
   };
 
-  const statusBadgeClass = (st: AtomicPsdStatus) => {
+  const statusBadgeClass = (st: AtomicPsdReport['status']) => {
     if (st === 'reviewed_safe') {
       return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35';
     }
@@ -172,12 +168,12 @@ export function AtomicPsdPanel({
             <h3 className="text-lg font-bold font-display">{psd.title}</h3>
             <span
               className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-md border ${
-                isVerifiedCloudUser
+                isGoogleVerifiedUser
                   ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
                   : 'border-amber-500/35 bg-amber-500/10 text-amber-400'
               }`}
             >
-              {isVerifiedCloudUser ? psd.cloudSynced : psd.localSessionOnly}
+              {isGoogleVerifiedUser ? psd.cloudSynced : 'Verified Google Gmail required'}
             </span>
             {isAdmin && (
               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md border border-blue-500/40 bg-blue-500/15 text-blue-400">
@@ -189,7 +185,7 @@ export function AtomicPsdPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          {!isVerifiedCloudUser && (
+          {!isGoogleVerifiedUser && (
             <button
               type="button"
               onClick={onOpenAuth}
@@ -198,7 +194,7 @@ export function AtomicPsdPanel({
               {t.app.openAccounts}
             </button>
           )}
-          {isVerifiedCloudUser && (
+          {isGoogleVerifiedUser && (
             <button
               type="button"
               onClick={() => void handleRefresh()}
@@ -314,6 +310,19 @@ export function AtomicPsdPanel({
             />
           </div>
 
+          <label className={`flex items-start gap-2 text-[11px] leading-relaxed ${theme.textSecondary}`}>
+            <input
+              type="checkbox"
+              checked={shareLocation}
+              onChange={(event) => setShareLocation(event.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Share device location for this report only. Location is never collected automatically;
+              your browser will ask permission when you submit.
+            </span>
+          </label>
+
           {submittedNotice && (
             <div className="p-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-emerald-400 text-xs">
               {psd.submittedOk}
@@ -322,7 +331,7 @@ export function AtomicPsdPanel({
 
           <button
             type="submit"
-            disabled={submitting || summary.trim().length < 3}
+            disabled={!isGoogleVerifiedUser || submitting || summary.trim().length < 3}
             className={`w-full py-2.5 px-4 rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2`}
           >
             <Send className="w-3.5 h-3.5" />
@@ -420,49 +429,6 @@ export function AtomicPsdPanel({
                     </div>
                   )}
 
-                  {isAdmin && isVerifiedCloudUser && (
-                    <div className={`pt-2 border-t ${theme.border} space-y-2`}>
-                      <input
-                        type="text"
-                        maxLength={400}
-                        value={adminNotes[rep.id] ?? rep.adminNote ?? ''}
-                        onChange={(e) =>
-                          setAdminNotes((prev) => ({ ...prev, [rep.id]: e.target.value }))
-                        }
-                        placeholder={psd.adminNotePlaceholder}
-                        className={`w-full px-2.5 py-1.5 text-xs rounded-lg border ${theme.border} ${theme.bgSurface}`}
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={reviewingId === rep.id}
-                          onClick={() => void handleAdminReview(rep.id, 'reviewed_safe')}
-                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          {psd.markSafeBtn}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={reviewingId === rep.id}
-                          onClick={() => void handleAdminReview(rep.id, 'confirmed_issue')}
-                          className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                        >
-                          <AlertTriangle className="w-3 h-3" />
-                          {psd.confirmIssueBtn}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={reviewingId === rep.id}
-                          onClick={() => void handleAdminReview(rep.id, 'dismissed')}
-                          className={`px-2.5 py-1 rounded-md border ${theme.border} ${theme.bgSurface} text-[11px] font-semibold inline-flex items-center gap-1`}
-                        >
-                          <XCircle className="w-3 h-3" />
-                          {psd.dismissBtn}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               ))}
             </div>

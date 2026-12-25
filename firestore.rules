@@ -17,6 +17,13 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isVerifiedGoogleGmail() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower().matches('^[^@]+@gmail\\.com$')
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
     function isOwner(userId) {
       return request.auth != null && request.auth.uid == userId;
     }
@@ -420,11 +427,11 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(reportId)
+      allow get: if isVerifiedGoogleGmail() && isValidId(reportId)
         && (isAdmin() || resource.data.reporterUid == request.auth.uid);
-      allow list: if isSignedIn()
+      allow list: if isVerifiedGoogleGmail()
         && (isAdmin() || resource.data.reporterUid == request.auth.uid);
-      allow create: if isVerified() && isValidId(reportId)
+      allow create: if isVerifiedGoogleGmail() && isValidId(reportId)
         && isValidSecurityReport(request.resource.data, reportId)
         && request.resource.data.keys().hasAll(['ageGroup', 'userQuery', 'aiResponse'])
         && request.resource.data.reporterUid == request.auth.uid
@@ -437,6 +444,7 @@ service cloud.firestore {
         && isValidSecurityReport(request.resource.data, reportId)
         && (resource.data.status == 'pending_review' || isAdmin())
         && isAdmin()
+        && isVerifiedGoogleGmail()
         && request.resource.data.id == resource.data.id
         && request.resource.data.reporterUid == resource.data.reporterUid
         && request.resource.data.createdAt == resource.data.createdAt
@@ -444,7 +452,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'adminNote', 'reviewedBy', 'updatedAt'
         ]);
-      allow delete: if isVerified() && isValidId(reportId) && isAdmin();
+      allow delete: if isVerifiedGoogleGmail() && isValidId(reportId) && isAdmin();
     }
 
     // --- Admin Team Real-Time Chat (Strict 3-Admin Access Only) ---
@@ -474,13 +482,14 @@ service cloud.firestore {
     match /suspendedUsers/{targetKey} {
       function isValidSuspendedUser(data, tkey) {
         return data.keys().hasAll(['userKey', 'displayName', 'reason', 'status', 'updatedByEmail', 'updatedAt'])
-          && data.keys().hasOnly(['userKey', 'displayName', 'reason', 'status', 'updatedByEmail', 'updatedAt'])
+          && data.keys().hasOnly(['userKey', 'displayName', 'reason', 'status', 'updatedByEmail', 'updatedAt', 'expiresAt'])
           && isValidId(data.userKey) && data.userKey == tkey
           && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
           && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
           && data.status in ['suspended', 'active']
           && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160
-          && data.updatedAt is timestamp;
+          && data.updatedAt is timestamp
+          && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp);
       }
 
       allow get: if isSignedIn() && isValidId(targetKey)

@@ -1038,7 +1038,7 @@ export function SettingsModal({
                     }}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-md ${theme.accentBg} ${theme.accentHover} text-white whitespace-nowrap`}
                   >
-                    Open Phase 1 Hub
+                    Open Release Updates
                   </button>
                 )}
               </div>

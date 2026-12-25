@@ -100,7 +100,7 @@ export function PhaseOneHub({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Phase 1 Release Hub"
+            aria-label={`Close ${APP_RELEASE_PHASE} Release Hub`}
             className={`p-2 rounded-lg border ${theme.border} ${theme.textSecondary} hover:opacity-100 shrink-0`}
           >
             <X className="w-4 h-4" />

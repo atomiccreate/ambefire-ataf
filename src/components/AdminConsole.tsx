@@ -23,6 +23,8 @@ import {
   FileDown,
   CalendarClock,
   Plus,
+  BookOpen,
+  Sparkles,
 } from 'lucide-react';
 import {
   ATOMIC_PSD_ADMIN_EMAILS,
@@ -53,6 +55,7 @@ import {
 import { downloadMarkdownAsPdf } from '../utils/pdf';
 import { playCompletionDing } from '../utils/sound';
 import { APP_VERSION } from '../release';
+import { APP_RELEASE_PHASE, PHASE_ONE_FULL_UPDATES } from '../release';
 
 interface AdminConsoleProps {
   theme: ThemeDefinition;
@@ -68,7 +71,7 @@ interface AdminConsoleProps {
   onSwitchToRealApp: (section?: AppSection) => void;
 }
 
-type AdminTab = 'commands' | 'psd' | 'shifts' | 'chat' | 'leaderboard';
+type AdminTab = 'commands' | 'psd' | 'shifts' | 'chat' | 'leaderboard' | 'updates' | 'guide';
 
 const ADMIN_FOCUS_PAD_KEY = 'amberfire_admin_focus_pad_v1';
 
@@ -135,6 +138,7 @@ export function AdminConsole({
   onSwitchToRealApp,
 }: AdminConsoleProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('commands');
+  const [suspensionClock, setSuspensionClock] = useState(Date.now());
   const [telemetryUsers, setTelemetryUsers] = useState<ServerTelemetryUser[]>([]);
   const [globalAiPaused, setGlobalAiPaused] = useState<{
     paused: boolean;
@@ -155,6 +159,11 @@ export function AdminConsole({
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setSuspensionClock(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   // Terminal state
   const [terminalLines, setTerminalLines] = useState<TerminalLine[]>([
     {
@@ -174,6 +183,13 @@ export function AdminConsole({
   const [userSearch, setUserSearch] = useState('');
   const [manualUserKey, setManualUserKey] = useState('');
   const [manualReason, setManualReason] = useState('');
+  const [banDurationValue, setBanDurationValue] = useState(24);
+  const [banDurationUnit, setBanDurationUnit] = useState<'minutes' | 'hours' | 'days'>('hours');
+  const [banIndefinitely, setBanIndefinitely] = useState(false);
+  const [reviewingReportId, setReviewingReportId] = useState<string | null>(null);
+  const selectedSuspensionSeconds = banIndefinitely
+    ? 0
+    : banDurationValue * (banDurationUnit === 'days' ? 86400 : banDurationUnit === 'hours' ? 3600 : 60);
 
   // Admin Focus Pad, Shift Timer & Shared Monitor Shifts state
   const [shiftPresetMins, setShiftPresetMins] = useState<15 | 25 | 45 | 60>(25);
@@ -323,11 +339,12 @@ export function AdminConsole({
   const handleShutdownUser = async (
     userKey: string,
     reason = 'Suspicious activity or AI limit abuse flagged by Atomic PSD.',
-    displayName?: string
+    displayName?: string,
+    durationSeconds = selectedSuspensionSeconds
   ) => {
     const cleanKey = userKey.trim();
     if (!cleanKey) return;
-    await adminPost('/api/admin/shutdown', { userKey: cleanKey, reason });
+    await adminPost('/api/admin/shutdown', { userKey: cleanKey, reason, durationSeconds });
     const bareUid = cleanKey.startsWith('uid:') ? cleanKey.slice(4) : cleanKey;
     if (/^[a-zA-Z0-9_-]{1,128}$/.test(bareUid)) {
       try {
@@ -336,17 +353,60 @@ export function AdminConsole({
           displayName: displayName || bareUid,
           reason,
           status: 'suspended',
+          durationSeconds,
         });
       } catch {
         // Server block remains active even if key is non-UID
       }
     }
-    setStatusMessage(`User ${cleanKey} shut down.`);
+    setStatusMessage(
+      durationSeconds === 0
+        ? `User ${cleanKey} banned indefinitely.`
+        : `User ${cleanKey} banned for ${durationSeconds < 3600 ? `${durationSeconds / 60} minutes` : durationSeconds < 86400 ? `${durationSeconds / 3600} hours` : `${durationSeconds / 86400} days`}.`
+    );
     void sendAdminChatMessage(
       `[SHUTDOWN] Suspended "${cleanKey}" — Reason: ${reason}`,
       'action',
       adminName
     ).catch(() => {});
+  };
+
+  const handleClearReport = async (reportId: string) => {
+    if (reviewingReportId) return;
+    setReviewingReportId(reportId);
+    try {
+      await onReviewReport(reportId, 'reviewed_safe', 'Marked clear; no action taken on the user.');
+      setStatusMessage('Report marked clear. No action was taken on the user.');
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Could not clear this report.');
+    } finally {
+      setReviewingReportId(null);
+    }
+  };
+
+  const handleBanReport = async (report: AtomicPsdReport) => {
+    if (reviewingReportId) return;
+    setReviewingReportId(report.id);
+    const reason = `Atomic PSD (${report.signalType}): ${report.summary}`;
+    try {
+      await handleShutdownUser(
+        report.reporterUid,
+        reason,
+        report.reporterName,
+        selectedSuspensionSeconds
+      );
+      await onReviewReport(
+        report.id,
+        'confirmed_issue',
+        `Banned by ${adminEmail} for ${
+          selectedSuspensionSeconds === 0 ? 'an indefinite period' : `${selectedSuspensionSeconds} seconds`
+        }.`
+      );
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Could not ban this user.');
+    } finally {
+      setReviewingReportId(null);
+    }
   };
 
   const handleRestoreUser = async (userKey: string, displayName?: string) => {
@@ -1553,8 +1613,13 @@ export function AdminConsole({
   );
 
   const activeSuspensions = useMemo(
-    () => suspendedUsers.filter((u) => u.status === 'suspended'),
-    [suspendedUsers]
+    () =>
+      suspendedUsers.filter(
+        (u) =>
+          u.status === 'suspended' &&
+          (u.expiresAtMs === null || u.expiresAtMs > suspensionClock)
+      ),
+    [suspendedUsers, suspensionClock]
   );
 
   return (
@@ -1698,6 +1763,8 @@ export function AdminConsole({
               { id: 'shifts', label: `Focus Pad & Shifts (${adminShifts.filter((s) => s.status === 'active').length} live)`, icon: CalendarClock },
               { id: 'chat', label: `Admin Team Chat (${adminChatMessages.length})`, icon: MessageSquare },
               { id: 'leaderboard', label: `Leaderboard Audit (${leaderboard.length})`, icon: Trophy },
+              { id: 'updates', label: 'Updates', icon: Sparkles },
+              { id: 'guide', label: 'Admin Guide', icon: BookOpen },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1736,6 +1803,45 @@ export function AdminConsole({
       </div>
 
       {/* TAB 1: COMMANDS & TELEMETRY */}
+      {activeTab === 'updates' && (
+        <section className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-4`}>
+          <div>
+            <div className={`text-xs font-mono ${theme.accentText}`}>{APP_RELEASE_PHASE} · {APP_VERSION}</div>
+            <h3 className="text-lg font-bold font-display">{APP_RELEASE_PHASE} ATF-1.5 Updates</h3>
+            <p className={`text-xs ${theme.textSecondary}`}>
+              Current release notes and recommended admin follow-up.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {PHASE_ONE_FULL_UPDATES.map((category) => (
+              <article key={category.id} className={`rounded-lg border ${theme.border} ${theme.bgSubtle} p-4 space-y-2`}>
+                <h4 className="text-sm font-bold">{category.category}</h4>
+                <p className={`text-xs ${theme.textSecondary}`}>{category.summary}</p>
+                <ul className={`list-disc pl-5 space-y-1 text-xs ${theme.textSecondary}`}>
+                  {category.items.map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'guide' && (
+        <section className={`rounded-xl border ${theme.border} ${theme.bgSurface} p-5 space-y-4`}>
+          <div className="flex items-center gap-2">
+            <BookOpen className={`w-4 h-4 ${theme.accentText}`} />
+            <h3 className="text-lg font-bold font-display">Atomic PSD Admin Guide</h3>
+          </div>
+          <ol className={`list-decimal pl-5 space-y-2 text-sm ${theme.textSecondary}`}>
+            <li>Review the signal, evidence, and any user query/AI response in the PSD queue.</li>
+            <li>Choose <strong>Mark Clear</strong> when no user action is needed. It only marks the report reviewed; it does not change the account.</li>
+            <li>To restrict access, set a duration in the PSD duration bar, then choose <strong>Ban User</strong>. Select no expiry for an indefinite ban; timed bans expire automatically. Maximum timed duration is 365 days.</li>
+            <li>Suspicion signals are automated indicators, not proof. Review evidence before taking action.</li>
+            <li>Location is never collected automatically. A user may explicitly opt in to share device location on an individual report; browser location may use GPS/satellite or other device sources.</li>
+          </ol>
+        </section>
+      )}
+
       {activeTab === 'commands' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {/* Interactive CLI Terminal */}
@@ -2080,6 +2186,46 @@ export function AdminConsole({
               </div>
             </div>
 
+            <div className={`flex flex-wrap items-end gap-3 rounded-lg border ${theme.border} ${theme.bgSubtle} p-3`}>
+              <label className="space-y-1 text-[11px] font-semibold">
+                <span className={theme.textSecondary}>Ban duration</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={banDurationUnit === 'days' ? 365 : banDurationUnit === 'hours' ? 8760 : 525600}
+                    value={banDurationValue}
+                    disabled={banIndefinitely}
+                    onChange={(event) => setBanDurationValue(Number(event.target.value))}
+                    className={`w-24 px-2.5 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} disabled:opacity-50`}
+                    aria-label="Ban duration amount"
+                  />
+                  <select
+                    value={banDurationUnit}
+                    disabled={banIndefinitely}
+                    onChange={(event) => setBanDurationUnit(event.target.value as typeof banDurationUnit)}
+                    className={`px-2.5 py-2 text-xs rounded-lg border ${theme.border} ${theme.bgSurface} disabled:opacity-50`}
+                    aria-label="Ban duration unit"
+                  >
+                    <option value="minutes">Minutes</option>
+                    <option value="hours">Hours</option>
+                    <option value="days">Days</option>
+                  </select>
+                </div>
+              </label>
+              <label className={`inline-flex items-center gap-2 pb-2 text-xs ${theme.textSecondary}`}>
+                <input
+                  type="checkbox"
+                  checked={banIndefinitely}
+                  onChange={(event) => setBanIndefinitely(event.target.checked)}
+                />
+                No expiry
+              </label>
+              <span className={`text-[11px] ${theme.textSecondary}`}>
+                {banIndefinitely ? 'Indefinite ban' : 'Choose 1 minute–365 days per report.'}
+              </span>
+            </div>
+
             {filteredReports.length === 0 ? (
               <p className={`text-xs ${theme.textSecondary}`}>No Atomic PSD reports match this filter.</p>
             ) : (
@@ -2152,41 +2298,30 @@ export function AdminConsole({
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         <button
                           type="button"
-                          onClick={() => void onReviewReport(rep.id, 'reviewed_safe', 'Marked safe by Admin')}
-                          className={`px-2.5 py-1 rounded border ${theme.border} ${theme.bgSurface} font-semibold`}
+                          disabled={reviewingReportId === rep.id || rep.status !== 'pending_review'}
+                          onClick={() => void handleClearReport(rep.id)}
+                          className={`px-2.5 py-1 rounded border ${theme.border} ${theme.bgSurface} font-semibold disabled:opacity-50`}
                         >
-                          Mark Safe
+                          <CheckCircle2 className="w-3 h-3 inline mr-1" />
+                          Mark Clear
                         </button>
                         <button
                           type="button"
-                          onClick={() => void onReviewReport(rep.id, 'confirmed_issue', 'Confirmed in Admin Console')}
-                          className="px-2.5 py-1 rounded bg-amber-600 text-white font-semibold"
+                          disabled={
+                            reviewingReportId === rep.id ||
+                            rep.status !== 'pending_review' ||
+                            !rep.reporterUid ||
+                            (!banIndefinitely &&
+                              (!Number.isInteger(banDurationValue) ||
+                                banDurationValue < 1 ||
+                                selectedSuspensionSeconds > 31_536_000))
+                          }
+                          onClick={() => void handleBanReport(rep)}
+                          className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold inline-flex items-center gap-1 disabled:opacity-50"
                         >
-                          Confirm Issue
+                          <Ban className="w-3 h-3" />
+                          {reviewingReportId === rep.id ? 'Applying…' : 'Ban User'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onReviewReport(rep.id, 'dismissed', 'Dismissed by Admin')}
-                          className={`px-2.5 py-1 rounded border ${theme.border} font-semibold`}
-                        >
-                          Dismiss
-                        </button>
-                        {rep.reporterUid && rep.reporterUid !== 'guest' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleShutdownUser(
-                                rep.reporterUid,
-                                `Atomic PSD (${rep.signalType}): ${rep.summary}`,
-                                rep.reporterName
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold inline-flex items-center gap-1"
-                          >
-                            <Ban className="w-3 h-3" />
-                            Shut Down User
-                          </button>
-                        )}
                       </div>
                     </div>
                   </div>
@@ -2226,9 +2361,12 @@ export function AdminConsole({
                     <p className="text-[11px]">{s.reason}</p>
                     <div className={`text-[10px] ${theme.textSecondary}`}>
                       By {s.updatedByEmail} · {formatAgo(s.updatedAtMs)}
+                      {s.expiresAtMs !== null
+                        ? ` · Expires ${new Date(s.expiresAtMs).toLocaleString()}`
+                        : ' · No expiry'}
                     </div>
                   </div>
-                ))}
+              ))}
               </div>
             )}
           </div>

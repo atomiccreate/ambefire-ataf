@@ -6,7 +6,6 @@ import {
   AtomicPsdSeverity,
   AtomicPsdSignalType,
   AtomicPsdSourceArea,
-  AtomicPsdStatus,
   FamilyGroup,
   FamilyMember,
   ThemeDefinition,
@@ -27,6 +26,7 @@ interface FamilySafetyHubProps {
   theme: ThemeDefinition;
   isAdult: boolean;
   isVerifiedCloudUser: boolean;
+  isGoogleVerifiedUser: boolean;
   userUid: string;
   userName: string;
   language?: AppLanguage;
@@ -55,11 +55,6 @@ interface FamilySafetyHubProps {
     summary: string;
     evidence: string;
   }) => Promise<void>;
-  onReviewSecurityReport: (
-    reportId: string,
-    status: AtomicPsdStatus,
-    adminNote: string
-  ) => Promise<void>;
   onRefreshSecurityReports: () => Promise<void>;
 }
 
@@ -67,6 +62,7 @@ export function FamilySafetyHub({
   theme,
   isAdult,
   isVerifiedCloudUser,
+  isGoogleVerifiedUser,
   userUid,
   userName,
   language = 'en',
@@ -82,7 +78,6 @@ export function FamilySafetyHub({
   isAtomicPsdAdmin,
   securityReports,
   onSubmitSecurityReport,
-  onReviewSecurityReport,
   onRefreshSecurityReports,
 }: FamilySafetyHubProps) {
   const t = getTranslations(language);
@@ -175,11 +170,10 @@ export function FamilySafetyHub({
         <AtomicPsdPanel
           theme={theme}
           language={language}
-          isVerifiedCloudUser={isVerifiedCloudUser}
+          isGoogleVerifiedUser={isGoogleVerifiedUser}
           isAdmin={isAtomicPsdAdmin}
           reports={securityReports}
           onSubmitReport={onSubmitSecurityReport}
-          onReviewReport={onReviewSecurityReport}
           onRefreshReports={onRefreshSecurityReports}
           onOpenAuth={onOpenAuth}
         />
@@ -587,11 +581,10 @@ export function FamilySafetyHub({
       <AtomicPsdPanel
         theme={theme}
         language={language}
-        isVerifiedCloudUser={isVerifiedCloudUser}
+        isGoogleVerifiedUser={isGoogleVerifiedUser}
         isAdmin={isAtomicPsdAdmin}
         reports={securityReports}
         onSubmitReport={onSubmitSecurityReport}
-        onReviewReport={onReviewSecurityReport}
         onRefreshReports={onRefreshSecurityReports}
         onOpenAuth={onOpenAuth}
       />

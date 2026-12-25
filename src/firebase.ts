@@ -837,7 +837,17 @@ export function isAtomicPsdAdmin(user: User | null): boolean {
   const email = user?.email?.trim().toLowerCase() || '';
   return Boolean(
     user?.emailVerified &&
+      email.endsWith('@gmail.com') &&
+      user.providerData.some((provider) => provider.providerId === 'google.com') &&
       (ATOMIC_PSD_ADMIN_EMAILS as readonly string[]).includes(email)
+  );
+}
+
+export function hasVerifiedGoogleAccount(user: User | null): boolean {
+  return Boolean(
+    user?.emailVerified &&
+      user.email?.trim().toLowerCase().endsWith('@gmail.com') &&
+      user.providerData.some((provider) => provider.providerId === 'google.com')
   );
 }
 
@@ -897,7 +907,8 @@ export async function createAtomicPsdReport(
     updatedAtMs: nowMs,
   };
 
-  if (!auth.currentUser?.emailVerified) {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !hasVerifiedGoogleAccount(currentUser)) {
     return localRecord;
   }
 
@@ -905,7 +916,7 @@ export async function createAtomicPsdReport(
   try {
     await setDoc(doc(db, 'securityReports', reportId), {
       id: reportId,
-      reporterUid: auth.currentUser.uid,
+      reporterUid: currentUser.uid,
       reporterName: safeName,
       sourceArea: input.sourceArea,
       signalType: input.signalType,
@@ -923,7 +934,7 @@ export async function createAtomicPsdReport(
     });
     return {
       ...localRecord,
-      reporterUid: auth.currentUser.uid,
+      reporterUid: currentUser.uid,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -957,7 +968,7 @@ function mapSecurityReportDoc(
 }
 
 export async function loadUserAtomicPsdReports(uid: string): Promise<AtomicPsdReport[]> {
-  if (!auth.currentUser?.emailVerified) return [];
+  if (!hasVerifiedGoogleAccount(auth.currentUser)) return [];
   const path = 'securityReports';
   try {
     const q = query(
@@ -1128,9 +1139,17 @@ export function subscribeMySuspension(
     return () => {};
   }
   const safeUid = sanitizeId(uid);
-  return onSnapshot(
+  let expiryTimer: number | undefined;
+  const clearExpiryTimer = () => {
+    if (expiryTimer !== undefined) {
+      window.clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+  const unsubscribe = onSnapshot(
     doc(db, 'suspendedUsers', safeUid),
     (snap) => {
+      clearExpiryTimer();
       if (!snap.exists()) {
         onChange(null);
         return;
@@ -1141,6 +1160,27 @@ export function subscribeMySuspension(
         return;
       }
       const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+      const expiresAt = data.expiresAt as { toMillis?: () => number } | null | undefined;
+      const expiresAtMs = expiresAt?.toMillis?.() ?? null;
+      if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
+        onChange(null);
+        return;
+      }
+      if (expiresAtMs !== null) {
+        const scheduleExpiryCheck = () => {
+          expiryTimer = window.setTimeout(
+            () => {
+              if (expiresAtMs > Date.now()) {
+                scheduleExpiryCheck();
+              } else {
+                onChange(null);
+              }
+            },
+            Math.min(expiresAtMs - Date.now(), 2_147_000_000)
+          );
+        };
+        scheduleExpiryCheck();
+      }
       onChange({
         userKey: (typeof data.userKey === 'string' && data.userKey) || safeUid,
         displayName: typeof data.displayName === 'string' ? data.displayName : safeUid,
@@ -1148,12 +1188,18 @@ export function subscribeMySuspension(
         status: 'suspended',
         updatedByEmail: typeof data.updatedByEmail === 'string' ? data.updatedByEmail : '',
         updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+        expiresAtMs,
       });
     },
     () => {
+      clearExpiryTimer();
       onChange(null);
     }
   );
+  return () => {
+    clearExpiryTimer();
+    unsubscribe();
+  };
 }
 
 export function subscribeSuspendedUsersAdmin(
@@ -1172,6 +1218,7 @@ export function subscribeSuspendedUsersAdmin(
         .map((d) => {
           const data = d.data() as Record<string, unknown>;
           const updatedAt = data.updatedAt as { toMillis?: () => number } | undefined;
+          const expiresAt = data.expiresAt as { toMillis?: () => number } | null | undefined;
           const status: 'suspended' | 'active' = data.status === 'active' ? 'active' : 'suspended';
           return {
             userKey: (typeof data.userKey === 'string' && data.userKey) || d.id,
@@ -1180,6 +1227,7 @@ export function subscribeSuspendedUsersAdmin(
             status,
             updatedByEmail: typeof data.updatedByEmail === 'string' ? data.updatedByEmail : '',
             updatedAtMs: updatedAt?.toMillis?.() ?? Date.now(),
+            expiresAtMs: expiresAt?.toMillis?.() ?? null,
           };
         })
         .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
@@ -1196,12 +1244,25 @@ export async function setUserShutdownAdmin(input: {
   displayName?: string;
   reason: string;
   status: 'suspended' | 'active';
+  durationSeconds?: number;
 }): Promise<void> {
   if (!isAtomicPsdAdmin(auth.currentUser) || !auth.currentUser) {
     throw new Error('Verified admin account required.');
   }
   const safeKey = sanitizeId(input.userKey);
   const path = `suspendedUsers/${safeKey}`;
+  const durationSeconds = input.status === 'suspended' ? input.durationSeconds ?? 3600 : 0;
+  if (
+    !Number.isInteger(durationSeconds) ||
+    durationSeconds < 0 ||
+    durationSeconds > 31_536_000
+  ) {
+    throw new Error('Suspension duration must be between 0 and 365 days.');
+  }
+  const expiresAt =
+    input.status === 'suspended' && durationSeconds > 0
+      ? new Date(Date.now() + durationSeconds * 1000)
+      : null;
   try {
     await setDoc(doc(db, 'suspendedUsers', safeKey), {
       userKey: safeKey,
@@ -1210,6 +1271,7 @@ export async function setUserShutdownAdmin(input: {
       status: input.status,
       updatedByEmail: (auth.currentUser.email || ATOMIC_PSD_ADMIN_EMAIL).slice(0, 160),
       updatedAt: serverTimestamp(),
+      expiresAt,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

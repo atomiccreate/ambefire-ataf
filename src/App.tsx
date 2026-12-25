@@ -38,6 +38,7 @@ import {
   saveAppActionToFirestore,
   ATOMIC_PSD_ADMIN_EMAIL,
   isAtomicPsdAdmin,
+  hasVerifiedGoogleAccount,
   createAtomicPsdReport,
   loadUserAtomicPsdReports,
   loadAllAtomicPsdReportsAdmin,
@@ -807,13 +808,16 @@ export default function App() {
       aiResponse?: string;
       manual?: boolean;
     }): Promise<void> => {
+      if (!firebaseUser || !hasVerifiedGoogleAccount(firebaseUser)) {
+        return;
+      }
       if (!input.manual) {
         const dedupeKey = `${input.sourceArea}:${input.signalType}`;
         const lastMs = lastPsdSignalAtRef.current[dedupeKey] || 0;
         if (Date.now() - lastMs < 30_000) return;
         lastPsdSignalAtRef.current[dedupeKey] = Date.now();
       }
-      const reporterUid = firebaseUser?.emailVerified ? firebaseUser.uid : storageKey;
+      const reporterUid = firebaseUser.uid;
       const reporterName = isSignedIn ? activeState.name : t.app.guest;
       const saved = await createAtomicPsdReport(reporterUid, reporterName, {
         sourceArea: input.sourceArea,
@@ -835,7 +839,7 @@ export default function App() {
   );
 
   const handleRefreshSecurityReports = useCallback(async () => {
-    if (!firebaseUser?.emailVerified) return;
+    if (!firebaseUser || !hasVerifiedGoogleAccount(firebaseUser)) return;
     const loaded = isAtomicPsdAdmin(firebaseUser)
       ? await loadAllAtomicPsdReportsAdmin()
       : await loadUserAtomicPsdReports(firebaseUser.uid);
@@ -1281,54 +1285,6 @@ export default function App() {
             </span>
           </button>
 
-          {/* Zone 2: Primary Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            {navItems.map((item) => {
-              const lockedForGuest = item.id
-                ? !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id)
-                : false;
-              if (item.href) {
-                return (
-                  <a
-                    key={item.label}
-                    href={item.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`py-1 border-b-2 border-transparent ${activeTheme.textSecondary} hover:opacity-100 transition-colors whitespace-nowrap shrink-0`}
-                  >
-                    {item.label}
-                  </a>
-                );
-              }
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    if (
-                      item.id === 'work' &&
-                      isSignedIn &&
-                      (activeState.mode === 'child' || Boolean(activeChildMember?.workModeBlocked))
-                    ) {
-                      setChildPromptBanner(true);
-                      return;
-                    }
-                    if (item.id) setSection(item.id);
-                  }}
-                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                    section === item.id
-                      ? 'border-amber-500 font-semibold'
-                      : `border-transparent ${activeTheme.textSecondary} hover:opacity-100`
-                  }`}
-                >
-                  {item.id === 'admin' && <ShieldAlert className="w-3.5 h-3.5 text-red-500" />}
-                  {item.label}
-                  {lockedForGuest && <Lock className="w-3 h-3 opacity-60" />}
-                </button>
-              );
-            })}
-          </nav>
-
           {/* Zone 3: Quick Palette, Settings & Account / Guest Action */}
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -1406,8 +1362,82 @@ export default function App() {
         })}
       </div>
 
+      <aside className={`hidden md:flex fixed z-20 left-0 top-[68px] bottom-0 w-64 flex-col border-r ${activeTheme.border} ${activeTheme.bgSurface} px-3 py-4`}>
+        <div className={`px-3 pb-3 text-[11px] font-semibold uppercase tracking-wider ${activeTheme.textSecondary}`}>
+          Workspace
+        </div>
+        <nav className="flex-1 space-y-1 overflow-y-auto" aria-label="Workspace navigation">
+          {navItems.map((item) => {
+            const lockedForGuest = item.id
+              ? !isSignedIn && GUEST_LOCKED_SECTIONS.includes(item.id)
+              : false;
+            if (item.href) {
+              return (
+                <a
+                  key={item.label}
+                  href={item.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`block rounded-lg px-3 py-2.5 text-sm ${activeTheme.textSecondary} hover:opacity-90`}
+                >
+                  {item.label}
+                </a>
+              );
+            }
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (
+                    item.id === 'work' &&
+                    isSignedIn &&
+                    (activeState.mode === 'child' || Boolean(activeChildMember?.workModeBlocked))
+                  ) {
+                    setChildPromptBanner(true);
+                    return;
+                  }
+                  if (item.id) setSection(item.id);
+                }}
+                className={`w-full rounded-lg px-3 py-2.5 text-left text-sm inline-flex items-center justify-between gap-2 transition-colors ${
+                  section === item.id
+                    ? `${activeTheme.accentBg} text-white`
+                    : `${activeTheme.textSecondary} hover:opacity-100`
+                }`}
+              >
+                <span className="inline-flex min-w-0 items-center gap-2 truncate">
+                  {item.id === 'admin' && <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {lockedForGuest && <Lock className="w-3 h-3 shrink-0 opacity-70" />}
+              </button>
+            );
+          })}
+        </nav>
+        <div className={`mt-3 border-t ${activeTheme.border} pt-3 space-y-1`}>
+          <button
+            type="button"
+            onClick={() => openPhaseHub('updates')}
+            className={`w-full rounded-lg px-3 py-2.5 text-left text-sm inline-flex items-center gap-2 ${activeTheme.textSecondary} hover:opacity-100`}
+          >
+            <Sparkles className={`w-4 h-4 ${activeTheme.accentText}`} />
+            Updates & Guide
+          </button>
+          {isSignedIn && (
+            <button
+              type="button"
+              onClick={() => openSettings('ai')}
+              className={`w-full rounded-lg px-3 py-2.5 text-left text-sm inline-flex items-center gap-2 ${activeTheme.textSecondary} hover:opacity-100`}
+            >
+              <Settings className={`w-4 h-4 ${activeTheme.accentText}`} />
+              {t.nav.settings}
+            </button>
+          )}
+        </div>
+      </aside>
+
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1680px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+      <main className="flex-1 max-w-[1680px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 md:ml-64 md:mx-0 md:max-w-none md:w-[calc(100%-16rem)]">
         {/* Notifications: Idle Sign-Out, Child Mode Prompt, 18+ Graduation, Email Verification, Child Preview */}
         {idleSignedOutNotice && !firebaseUser && (
           <div className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs`}>
@@ -1739,6 +1769,7 @@ export default function App() {
               language={language}
               isAdult={activeState.isAdult}
               isVerifiedCloudUser={Boolean(firebaseUser?.emailVerified)}
+              isGoogleVerifiedUser={hasVerifiedGoogleAccount(firebaseUser)}
               userUid={firebaseUser?.uid || profile.uid}
               userName={profile.displayName}
               familyGroup={familyGroup}
@@ -1755,7 +1786,6 @@ export default function App() {
               onSubmitSecurityReport={(input) =>
                 handleLogAtomicPsdSignal({ ...input, manual: true })
               }
-              onReviewSecurityReport={handleReviewSecurityReport}
               onRefreshSecurityReports={handleRefreshSecurityReports}
             />
           )}
@@ -1807,7 +1837,7 @@ export default function App() {
       </main>
 
       {/* Editorial Footer with ATAF (Atomic Tech and Film) Copyright, Sponsors & YouTube Channels */}
-      <footer className={`border-t ${activeTheme.border} ${activeTheme.bgSurface} py-5 px-6 mt-8`}>
+      <footer className={`border-t ${activeTheme.border} ${activeTheme.bgSurface} py-5 px-6 mt-8 md:ml-64 md:w-[calc(100%-16rem)]`}>
         <div className="max-w-[1680px] mx-auto flex flex-col gap-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2">
